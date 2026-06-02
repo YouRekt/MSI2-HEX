@@ -115,7 +115,9 @@ class GameState:
 
     def undo(self) -> None:
         move, log, prev_winner = self._undo.pop()
-        self.current_player = self.board[move]  # the player who had moved
+        # int() keeps current_player a plain Python int (board is int8); a numpy scalar
+        # would leak into result records / JSON downstream.
+        self.current_player = int(self.board[move])  # the player who had moved
         self.board[move] = 0
         self._dsu.rollback(log)
         self._winner = prev_winner

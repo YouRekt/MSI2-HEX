@@ -40,6 +40,7 @@ def test_make_undo_roundtrip_equals_apply():
         s.undo()
     assert np.array_equal(s.board, snapshot_board)
     assert s.current_player == 1
+    assert isinstance(s.current_player, int)  # not a numpy scalar (JSON-safe downstream)
     assert s.winner() is None
 
 
@@ -82,4 +83,7 @@ def test_dsu_matches_bfs_oracle_on_random_games():
             s.make(mv)
             # after each move, DSU winner must agree with BFS oracle for the mover
             assert (s.winner() == mover) == _bfs_win(s, mover)
+            # the non-mover can never appear to win from the mover's move
+            if s.winner() is None:
+                assert not _bfs_win(s, 3 - mover)
         assert s.winner() in (1, 2)
