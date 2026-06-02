@@ -120,3 +120,35 @@ never on board internals. This is what lets sub-projects 3–5 be designed again
 - **Harness:** small smoke run (e.g. 2 games) wired into tests; full sweeps run offline.
 - TDD where the contract is crisp (engine rules, win detection). Exploratory spikes allowed
   for MCTS tuning, but landed behind tests.
+
+---
+
+## D9. Cross-cutting resolutions (post-design review, 2026-06-02)
+
+Resolved after reviewing all five sub-project designs together. These bind every sub-project
+and override any looser wording in the individual docs.
+
+- **R1 — Naming.** `PlayerId` (alias for `int`, values `1`/`2`) is the *side* a stone belongs
+  to. `Player` is the **strategy Protocol** (`choose_move`/`reset`). The engine exports
+  `PlayerId`; the players package owns `Player`. (Resolves the engine's `Player = int` vs.
+  sub-project #3's `Player` protocol collision. The earlier `Player = int` in D7/engine doc is
+  renamed `PlayerId`.)
+- **R2 — Reward convention.** Backprop uses **`+1` for a win / `0` for a loss**, scored from
+  the perspective of the player who moved into the node (mover-perspective `Q`). RAVE's AMAF
+  update reuses the **same** outcome `z`. No `+1/-1` variant.
+- **R3 — RNG substreams.** A game's randomness derives from `game_seed` via
+  `np.random.SeedSequence(game_seed)`, whose `.spawn(2)` yields one `Generator` per player so
+  the two players' draws are independent and the game replays bit-for-bit across NumPy versions.
+  The match runner owns this; players receive the `Generator`, never create one.
+- **R4 — Result struct ownership.** `GameResult` carries the `MoveRecord` list (per-move player,
+  move, seconds, simulations) + `total_seconds`. Per-player totals/means (e.g. `a_total_sims`,
+  `a_avg_move_time_s`) are **derived by the experiment harness** from that list — they are
+  CSV-derived columns, not duplicated fields on the struct.
+- **R5 — Board generation at high wall counts.** `GameState.new_game` guarantees a solvable
+  board by **deterministically re-rolling wall layouts from the seed's RNG** up to
+  `MAX_RETRIES`, raising `BoardGenerationError` only if no solvable layout is found. At 9×9 with
+  ≤15 walls this is effectively never. The harness's "skip-and-record" path for
+  `BoardGenerationError` is a rare safety net that preserves replay, **not** the normal route.
+- **R6 — Experiment defaults.** `games_per_config = 40` (≥ spec's 20 min, even for swap
+  balance); H3/H4 use plain **UCT** as the reference MCTS family; final MCTS move = **robust
+  child** (most-visited). All three are [PRODUCT] tunables the PM may change without redesign.
