@@ -1,0 +1,23 @@
+# Project brief / large binaries
+docs/*
+!docs/superpowers/
+docs/superpowers/**/*.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Experiment outputs (regenerated; not source)
+results/
+*.csv
+!docs/superpowers/**/*.csv
+
+# OS / editor
+.DS_Store
+Thumbs.db
