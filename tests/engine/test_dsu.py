@@ -29,3 +29,22 @@ def test_copy_is_independent():
     e.union(1, 2)
     assert e.connected(0, 2)
     assert not d.connected(0, 2)
+
+
+def test_rollback_restores_full_connectivity_under_random_unions():
+    # Keystone property: after a frame of arbitrary unions, rollback must restore the
+    # EXACT connectivity relation that held before the frame (every pair).
+    import random
+
+    rng = random.Random(0)
+    n = 12
+    d = DSU(n)
+    for _ in range(5):  # pre-frame unions (must survive rollback)
+        d.union(rng.randrange(n), rng.randrange(n))
+    before = [[d.connected(i, j) for j in range(n)] for i in range(n)]
+    log = d.new_frame()
+    for _ in range(40):
+        d.union(rng.randrange(n), rng.randrange(n), log)
+    d.rollback(log)
+    after = [[d.connected(i, j) for j in range(n)] for i in range(n)]
+    assert before == after
