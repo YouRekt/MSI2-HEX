@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -47,7 +47,9 @@ def _wall_aware_neighbors(idx: int, n: int, walls: Walls) -> Iterator[int]:
             yield nb
 
 
-def _path_exists(n: int, walls: Walls, sources: list[int], is_target) -> bool:
+def _path_exists(
+    n: int, walls: Walls, sources: list[int], is_target: Callable[[int], bool]
+) -> bool:
     """BFS over the wall-aware graph of the *empty* board (occupancy irrelevant)."""
     seen = set(sources)
     q = deque(sources)
