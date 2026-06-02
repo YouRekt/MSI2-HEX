@@ -61,14 +61,19 @@ The pairings that must exist (others optional):
 ## Seed assignment & recording (reproducibility, D6)
 
 - A run has one **base seed** (`run_seed`, recorded). Every game's seed is derived
-  deterministically: `game_seed = stable_hash(run_seed, pairing_id, wall_set, sims_a, sims_b, game_index, swap)`,
-  reduced to a 64-bit int. Same inputs ⇒ same game seed ⇒ bit-for-bit replay (walls +
-  all playout RNG, per D6). The match runner receives that seed and builds the per-player
-  `np.random.Generator` from it; the harness adds no other randomness.
-- For each config we play `games_per_config` games. Each logical game is played **twice**:
-  once with (A as P1, B as P2) and once swapped (B as P1, A as P2), sharing the **same
-  underlying game_seed** so the two orderings face the identical wall layout — isolating
-  first-move advantage. `swap` ∈ {0,1} is part of the seed derivation and a CSV column.
+  deterministically: `game_seed = stable_hash(run_seed, pairing_id, wall_set, sims_a, sims_b, game_index)`,
+  reduced to a 64-bit int. **`swap` is deliberately NOT a seed input (D9 R7)** — see below.
+  Same inputs ⇒ same game seed ⇒ bit-for-bit replay (walls + all playout RNG, per D6). The
+  match runner receives that seed and builds the per-player `np.random.Generator` from it
+  via `SeedSequence(game_seed).spawn(2)`; the harness adds no other randomness.
+- For each config we play `games_per_config` games. Each logical game (`game_index`) is
+  played **twice**: once with (A as P1, B as P2) and once swapped (B as P1, A as P2),
+  sharing the **same `game_seed`** so the two orderings face the **identical wall layout** —
+  this is precisely what isolates first-move advantage. Because `swap` is excluded from the
+  seed, both orientations get the same walls; only the per-player RNG streams differ by seat
+  (A draws P1's stream when `swap=0`, P2's stream when `swap=1`). `swap` ∈ {0,1} is decided by
+  the sweep's seating and recorded as a CSV column (and is part of the resumable row-key), but
+  it does **not** feed `game_seed`.
 - The seed, run id, code git SHA, and full config are all columns, so any single row
   re-runs in isolation.
 

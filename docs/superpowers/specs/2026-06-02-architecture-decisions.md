@@ -152,3 +152,10 @@ and override any looser wording in the individual docs.
 - **R6 — Experiment defaults.** `games_per_config = 40` (≥ spec's 20 min, even for swap
   balance); H3/H4 use plain **UCT** as the reference MCTS family; final MCTS move = **robust
   child** (most-visited). All three are [PRODUCT] tunables the PM may change without redesign.
+- **R7 — Color-swap shares one seed.** `game_seed` is derived from `run_seed` + config +
+  `game_index` **only** — **not** `swap`. The two color-swapped games of a logical
+  `(config, game_index)` therefore face the **identical wall layout**, which is what isolates
+  first-move advantage (the spec's "play twice with order swapped, average to cancel first-move
+  advantage"). Seating (who is color 1) is the sweep's choice; the per-player RNG streams still
+  differ by seat via `SeedSequence(game_seed).spawn(2)`. (Fixes a self-contradiction in the
+  original harness design, which both required identical layouts and fed `swap` into the seed.)
