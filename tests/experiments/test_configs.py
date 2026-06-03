@@ -88,3 +88,21 @@ def test_matrix_contains_h4_fixed_uct_pairing_across_walls_b_and_d():
     for c in h4:
         assert c.player_a_key == "uct" and c.player_b_key == "uct"
         assert c.sims_a == SIMS_STANDARD and c.sims_b == SIMS_STANDARD
+
+
+def test_matrix_exercises_all_four_algorithms():
+    # Spec 4.1: UCT, RAVE, UCT+heuristic-sim, heuristic must all appear in the matrix.
+    keys = set()
+    for c in build_matrix():
+        keys.add(c.player_a_key)
+        keys.add(c.player_b_key)
+    assert {"uct", "rave", "uct_heur", "heuristic"} <= keys
+
+
+def test_matrix_contains_uct_heur_vs_uct_at_500():
+    rows = [c for c in build_matrix() if c.pairing_id == "uct_heur_vs_uct"]
+    assert rows, "uct_heur_vs_uct pairing missing"
+    for c in rows:
+        assert c.player_a_key == "uct_heur" and c.player_b_key == "uct"
+        assert c.sims_a == SIMS_STANDARD and c.sims_b == SIMS_STANDARD
+        assert c.wall_set == "A"  # open board isolates the playout-policy delta (like H2)

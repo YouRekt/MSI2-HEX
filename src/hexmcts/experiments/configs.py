@@ -27,6 +27,7 @@ PAIRINGS: dict[str, tuple[str, str]] = {
     "rave_vs_uct": ("rave", "uct"),  # H2
     "uct_budget": ("uct", "uct"),  # H3 (budget delta is the only variable)
     "uct_walls": ("uct", "uct"),  # H4 (walls are the only variable)
+    "uct_heur_vs_uct": ("uct_heur", "uct"),  # spec 4.1: 4th algorithm vs baseline UCT
 }
 
 
@@ -88,6 +89,10 @@ def build_matrix(games_per_config: int = DEFAULT_GAMES_PER_CONFIG) -> list[Exper
 
     # H2: RAVE vs UCT, both at 500 sims, wall set A (open board isolates the algorithm delta).
     configs.append(_config("rave_vs_uct", "A", SIMS_STANDARD, SIMS_STANDARD, games_per_config))
+
+    # Spec 4.1 completeness: UCT with heuristic playouts vs vanilla UCT, both 500 sims,
+    # open board (wall set A) so the only variable is the simulation policy.
+    configs.append(_config("uct_heur_vs_uct", "A", SIMS_STANDARD, SIMS_STANDARD, games_per_config))
 
     # H3: UCT self-pairing, wall set A. Budget is the ONLY variable, so the opponent is
     # held at 500 sims in both arms and only player A's budget changes: 500 (baseline,
