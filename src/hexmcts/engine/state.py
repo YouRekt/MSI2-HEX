@@ -22,7 +22,7 @@ class HexConfig:
 
 class GameState:
     __slots__ = ("n", "board", "current_player", "walls", "_dsu",
-                 "_TOP", "_BOTTOM", "_LEFT", "_RIGHT", "_winner", "_undo")
+                 "_TOP", "_BOTTOM", "_LEFT", "_RIGHT", "_winner", "_n_empty", "_undo")
 
     def __init__(self, n: int, walls: Walls) -> None:
         self.n = n
@@ -33,6 +33,7 @@ class GameState:
         self._TOP, self._BOTTOM, self._LEFT, self._RIGHT = v, v + 1, v + 2, v + 3
         self._dsu = DSU(n * n + 4)
         self._winner: PlayerId | None = None
+        self._n_empty = n * n
         self._undo: list[tuple] = []
 
     @classmethod
@@ -51,10 +52,17 @@ class GameState:
                 yield nb
 
     def is_terminal(self) -> bool:
-        return self._winner is not None
+        # Terminal on a win OR a full board. With walls (edges removed) the classic Hex
+        # no-draw theorem no longer holds, so a full board may have no winner (a draw).
+        return self._winner is not None or self._n_empty == 0
 
     def winner(self) -> PlayerId | None:
+        """Winning player, or None if the game is not decided OR ended in a draw.
+        Use is_draw() / is_terminal() to distinguish 'undecided' from 'drawn'."""
         return self._winner
+
+    def is_draw(self) -> bool:
+        return self._n_empty == 0 and self._winner is None
 
     # --- internal placement shared by make/apply ---
     def _virtual_edges(self, cell: Move, player: PlayerId) -> tuple[int, ...]:
@@ -76,6 +84,7 @@ class GameState:
     def _place(self, cell: Move, log: list | None) -> None:
         player = self.current_player
         self.board[cell] = player
+        self._n_empty -= 1
         for nb in self.neighbors(cell):
             if self.board[nb] == player:
                 self._dsu.union(cell, nb, log)
@@ -103,6 +112,7 @@ class GameState:
         c._LEFT, c._RIGHT = self._LEFT, self._RIGHT
         c._dsu = self._dsu.copy()
         c._winner = self._winner
+        c._n_empty = self._n_empty
         c._undo = []
         return c
 
@@ -119,5 +129,6 @@ class GameState:
         # would leak into result records / JSON downstream.
         self.current_player = int(self.board[move])  # the player who had moved
         self.board[move] = 0
+        self._n_empty += 1
         self._dsu.rollback(log)
         self._winner = prev_winner

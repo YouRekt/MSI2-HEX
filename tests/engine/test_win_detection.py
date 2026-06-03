@@ -22,6 +22,20 @@ def test_p1_vertical_win():
     assert s.winner() == 1
 
 
+def test_p2_horizontal_win():
+    # P2 fills an entire row (row 0): connects col0..col8 -> left..right.
+    s = GameState.new_game(cfg(), seed=1)
+    n = s.n
+    for c in range(n):
+        # P1 filler move in the last row, harmless for P2's row-0 connection
+        s.make(to_index(n - 1, c, n))
+        # P2 move along row 0
+        s.make(to_index(0, c, n))
+        if s.is_terminal():
+            break
+    assert s.winner() == 2
+
+
 def test_make_undo_roundtrip_equals_apply():
     s = GameState.new_game(cfg(), seed=7)
     moves = [40, 41, 30, 50, 31]
