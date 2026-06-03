@@ -161,3 +161,43 @@ def test_start_game_builds_player_from_variant_when_none():
     c.start_game(MenuForm(tester_id="t", seed=1, wall_config="A", human_player=1,
                           ai_variant="rave", difficulty="medium"))
     assert isinstance(c.form.player, UCTRavePlayer)
+
+
+def test_play_again_resets_state_keeps_form():
+    c = _start_human_p1(ScriptedPlayer([]))
+    c.handle_click(ClickEvent(c.layout.cell_to_pixel(to_index(4, 4, 9))), now=1.0)
+    assert c.n_moves == 1
+    form = c.form
+    c.play_again()
+    assert c.screen == Screen.PLAY
+    assert c.n_moves == 0
+    assert c.form is form
+    assert int(c.state.board.sum()) == 0   # fresh empty board
+
+
+def test_new_game_returns_to_menu():
+    c = _start_human_p1(ScriptedPlayer([]))
+    c.new_game()
+    assert c.screen == Screen.MENU
+
+
+def test_set_rating_clamps_to_1_5():
+    c = _start_human_p1(ScriptedPlayer([]))
+    c.set_rating(3)
+    assert c.difficulty_rating == 3
+    c.set_rating(9)
+    assert c.difficulty_rating == 5
+    c.set_rating(0)
+    assert c.difficulty_rating == 1
+
+
+def test_finish_session_row_has_expected_keys_and_values():
+    from hexmcts.ui.session import SESSION_COLUMNS
+    c = _start_human_p1(ScriptedPlayer([]))
+    c.set_rating(4)
+    row = c.finish_session_row()
+    assert set(row.keys()) == set(SESSION_COLUMNS)
+    assert row["difficulty_rating"] == 4
+    assert row["ai_variant"] == "uct"     # MenuForm default
+    assert row["tester_id"] == "t"
+    assert row["human_player"] == 1

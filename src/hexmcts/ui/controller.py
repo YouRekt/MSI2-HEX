@@ -75,6 +75,7 @@ class GameController:
         self._tokens = itertools.count(1)
         self._cur_token: int = 0
         self.ai_error: str | None = None   # set if a worker's choose_move raised
+        self.difficulty_rating: int = 0
 
     # --- Menu -> Play ---
     def start_game(self, form: MenuForm) -> None:
@@ -93,6 +94,7 @@ class GameController:
         self._ai_pending = False
         self._cur_token = 0
         self.ai_error = None
+        self.difficulty_rating = 0
         self.screen = Screen.PLAY
 
     def is_human_turn(self) -> bool:
@@ -162,6 +164,34 @@ class GameController:
     # --- Result -> Menu ---
     def back_to_menu(self) -> None:
         self.screen = Screen.MENU
+
+    # --- Result transitions ---
+    def play_again(self) -> None:
+        """Restart with the same form: fresh state/RNG/player, n_moves 0, screen PLAY."""
+        self.start_game(self.form)
+
+    def new_game(self) -> None:
+        """Return to the menu to configure a new game."""
+        self.back_to_menu()
+
+    def set_rating(self, value: int) -> None:
+        """Set the human's difficulty rating, clamped to 1-5."""
+        self.difficulty_rating = min(5, max(1, value))
+
+    def finish_session_row(self) -> dict:
+        """Build the CSV session row for the finished game from the active form/state."""
+        from .session import build_session_row
+        return build_session_row(
+            state=self.state,
+            tester_id=self.form.tester_id,
+            seed=self.form.seed,
+            wall_config=self.form.wall_config,
+            ai_variant=self.form.ai_variant,
+            human_player=self.form.human_player,
+            n_moves=self.n_moves,
+            game_time_s=self.elapsed_s,
+            difficulty_rating=self.difficulty_rating,
+        )
 
 
 class AIWorker:
