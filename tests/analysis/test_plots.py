@@ -45,7 +45,7 @@ def test_h4_judged_on_game_length_not_mirror_winrate(tmp_path):
     # Option A (PM, 2026-06-03): H4's verdict is the spec's concrete clause -- average game
     # length shortens by >= 10% from 5->15 walls. The mirror-match (UCT-vs-UCT) win-rate is
     # ~0.5 by construction and is NOT part of the pass condition; the "skuteczność" change is
-    # reported descriptively via draw-rate. Fixture: B mean length 50 -> D mean length 30 = 0.40 drop.
+    # reported via draw-rate. Fixture: B mean length 50 -> D mean length 30 = 0.40 drop.
     png, res = plot_h4(_agg(), tmp_path)
     assert res.passed is True
     assert abs(res.statistic - 0.40) < 1e-9   # statistic is the game-length drop, not win-rate
