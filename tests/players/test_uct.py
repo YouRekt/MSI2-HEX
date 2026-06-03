@@ -129,6 +129,19 @@ def test_proved_node_scores_win_inf_loss_neginf_draw_half():
     assert p._uct_score(child_with(None), parent.n) == 0.5        # draw -> 0.5 (R8)
 
 
+def test_best_child_handles_all_proved_losses():
+    # All children proved losses (every score -inf) must still return a child, not crash.
+    p = UCTPlayer(simulations=1)
+    parent = _Node(move=None, parent=None, to_move=1, untried=[])
+    parent.n = 3
+    for mv in (0, 1, 2):
+        ch = _Node(move=mv, parent=parent, to_move=2, untried=[])
+        ch.proved = 2  # opponent wins -> proved loss for parent's mover
+        parent.children[mv] = ch
+    chosen = p._best_uct_child(parent)
+    assert chosen in parent.children.values()
+
+
 def test_reset_drops_retained_state():
     s = GameState.new_game(HexConfig(size=9, n_walls=0), seed=1)
     p = UCTPlayer(simulations=60)

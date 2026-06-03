@@ -76,12 +76,14 @@ class UCTPlayer:
         return exploit + explore
 
     def _best_uct_child(self, node: _Node) -> _Node:
+        # `best is None or` seeds best with the first child, so an all-proved-loss node
+        # (every score -inf) still returns a child instead of leaving best None.
         best, best_val = None, -math.inf
         for child in node.children.values():
             val = self._uct_score(child, node.n)
-            if val > best_val:
+            if best is None or val > best_val:
                 best, best_val = child, val
-        assert best is not None
+        assert best is not None  # node.children is non-empty at every call site
         return best
 
     def choose_move(self, state: GameState, rng: np.random.Generator) -> Move:
