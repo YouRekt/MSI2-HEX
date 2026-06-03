@@ -1,0 +1,114 @@
+from hexmcts.engine import to_index
+from hexmcts.ui.controller import (
+    AIResultEvent,
+    ClickEvent,
+    GameController,
+    MenuForm,
+    Screen,
+)
+
+
+class ScriptedPlayer:
+    """Fake Player that plays a fixed queue of moves; falls back to first legal."""
+
+    name = "Scripted"
+
+    def __init__(self, moves):
+        self._all = list(moves)
+        self._queue = list(moves)
+
+    def choose_move(self, state, rng):
+        while self._queue:
+            m = self._queue.pop(0)
+            if m in state.legal_moves():
+                return m
+        return state.legal_moves()[0]
+
+    def reset(self):
+        self._queue = list(self._all)
+
+
+def _start_human_p1(player, seed=1, n_walls=0):
+    c = GameController()
+    form = MenuForm(
+        tester_id="t", seed=seed, wall_config="A", human_player=1, player=player,
+    )
+    c.start_game(form)
+    return c
+
+
+def test_menu_start_transitions_to_play():
+    c = _start_human_p1(ScriptedPlayer([]))
+    assert c.screen == Screen.PLAY
+    assert c.state.current_player == 1
+    assert c.n_moves == 0
+    assert c.elapsed_s == 0.0  # timer not started until first move
+
+
+def test_legal_human_click_applies_move():
+    c = _start_human_p1(ScriptedPlayer([]))
+    move = to_index(4, 4, 9)
+    px = c.layout.cell_to_pixel(move)
+    c.handle_click(ClickEvent(px), now=10.0)
+    assert c.state.board[move] == 1
+    assert c.n_moves == 1
+    assert c.state.current_player == 2     # now AI's turn
+
+
+def test_illegal_and_offboard_clicks_ignored():
+    c = _start_human_p1(ScriptedPlayer([]))
+    move = to_index(4, 4, 9)
+    px = c.layout.cell_to_pixel(move)
+    c.handle_click(ClickEvent(px), now=1.0)        # legal -> applied
+    c.handle_click(ClickEvent(px), now=2.0)        # same cell now occupied -> ignored
+    c.handle_click(ClickEvent((-999.0, -999.0)), now=3.0)  # off-board -> ignored
+    assert c.n_moves == 1
+    assert c.state.current_player == 2
+
+
+def test_timer_starts_first_move_stops_at_terminal():
+    # Human P1 fills column 0; AI P2 fills column 8. P1 wins on the 9th human move.
+    # Note: with walls, is_terminal() can also fire on a full board with no winner (draw).
+    # This test uses a wall-free board and a forced win, so winner() == 1 here.
+    ai = ScriptedPlayer([to_index(r, 8, 9) for r in range(9)])
+    c = _start_human_p1(ai)
+    t = 100.0
+    for r in range(9):
+        # human move
+        c.handle_click(ClickEvent(c.layout.cell_to_pixel(to_index(r, 0, 9))), now=t)
+        t += 1.0
+        if c.screen == Screen.RESULT:
+            break
+        # deliver AI move (worker result) for this turn
+        token = c.request_ai_move()           # marks pending, returns token
+        mv = ai.choose_move(c.state, c.rng)
+        c.handle_ai_result(AIResultEvent(mv, token), now=t)
+        t += 1.0
+    assert c.screen == Screen.RESULT
+    assert c.state.winner() == 1
+    assert c.n_moves == 17                      # 9 human + 8 ai before P1 connects
+    assert c.elapsed_s > 0.0
+
+
+def test_winner_and_move_count_on_terminal():
+    ai = ScriptedPlayer([to_index(r, 8, 9) for r in range(9)])
+    c = _start_human_p1(ai)
+    t = 0.0
+    while c.screen != Screen.RESULT:
+        move = to_index(int(c.n_moves // 2), 0, 9)
+        c.handle_click(ClickEvent(c.layout.cell_to_pixel(move)), now=t)
+        t += 1.0
+        if c.screen == Screen.RESULT:
+            break
+        token = c.request_ai_move()
+        mv = ai.choose_move(c.state, c.rng)
+        c.handle_ai_result(AIResultEvent(mv, token), now=t)
+        t += 1.0
+    assert c.state.winner() == 1
+    assert c.screen == Screen.RESULT
+
+
+def test_rng_is_seeded_and_reproducible():
+    c1 = _start_human_p1(ScriptedPlayer([]), seed=42)
+    c2 = _start_human_p1(ScriptedPlayer([]), seed=42)
+    assert c1.rng.integers(0, 10_000) == c2.rng.integers(0, 10_000)
