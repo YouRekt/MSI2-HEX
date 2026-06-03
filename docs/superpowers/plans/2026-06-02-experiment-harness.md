@@ -4,7 +4,7 @@
 
 **Goal:** Build the reproducible experiment harness that enumerates the four-hypothesis config matrix, runs the sub-project-3 match runner over many seeds with color-swap, logs one CSV row per game, and the analysis layer that aggregates that CSV (swap-cancelled win rates, std dev, timing/sims means) and emits a PASS/FAIL plot per hypothesis.
 
-**Architecture:** The harness *orchestrates and logs only* — it never implements game play or move selection. `configs.py` enumerates `ExperimentConfig` rows from explicit `PAIRINGS`/`WALL_SETS`/budget lists. `sweep.py` derives a deterministic `game_seed` per (config, game_index, swap), calls the existing `play_game` runner, derives per-player totals/means from the `GameResult.moves` list (architecture D9 R4), and appends rows through `logging.py`, which owns the exact CSV column order + `schema_version`. The analysis layer (`load.py`/`aggregate.py`/`plots.py`) reads the CSV with pandas, computes swap-cancelled `win_rate_A = mean(a_won)`, and writes one PNG + a PASS/FAIL line per hypothesis. All output goes to gitignored `results/`.
+**Architecture:** The harness *orchestrates and logs only* — it never implements game play or move selection. `configs.py` enumerates `ExperimentConfig` rows from explicit `PAIRINGS`/`WALL_SETS`/budget lists. `sweep.py` derives a deterministic `game_seed` per (config, game_index, swap), calls the existing `play_game` runner, derives per-player totals/means from the `GameResult.moves` list (architecture D9 R4), and appends rows through `logging.py`, which owns the exact CSV column order + `schema_version`. The analysis layer (`load.py`/`aggregate.py`/`plots.py`) reads the CSV with pandas, computes swap-cancelled `win_rate_A = mean(a_score)` (draws contribute 0.5), reports `draw_rate` per config, and writes one PNG + a PASS/FAIL line per hypothesis. All output goes to gitignored `results/`.
 
 **Tech Stack:** Python 3.11+, NumPy (`SeedSequence`/`default_rng`), pandas, matplotlib + seaborn, pytest, ruff. Builds on `hexmcts.engine` (sub-project 1) and `hexmcts.players` (sub-projects 3/4: `Player`, `UCTPlayer`, `HeuristicPlayer`, RAVE/heuristic-sim players, `play_game`, `play_match`, `GameResult`, `MoveRecord`).
 
@@ -16,6 +16,19 @@ References: [experiment-harness design](../specs/2026-06-02-experiment-harness-d
 - Players are built via a `players_factory` mapping a key (`"uct"`|`"rave"`|`"uct_heur"`|`"heuristic"`) + a sim budget to a `Player`.
 - Reproducibility (D9 R3/R5/R7): `game_seed` is derived deterministically from `run_seed` + config + game_index (NOT swap, so both color-swapped games share one wall layout); the engine guarantees solvable boards by deterministic reroll, so `BoardGenerationError` is a rare safety-net skip, not the norm.
 - Defaults (D9 R6): `games_per_config = 40` (even, ≥ 20); H3/H4 reference MCTS family = plain **UCT**.
+
+---
+
+## Draw handling (R8)
+
+The engine now supports draws (walls can remove edges, breaking the classic no-draw theorem; ~12% of full random fills at 10 walls result in a draw). Architecture decision R8 (confirmed):
+
+- `winner()` returns `PlayerId | None` — `None` signals a draw. `is_draw()` is also available on the game state.
+- `GameResult.winner` is `PlayerId | None`; `GameResult.is_draw` is `bool`.
+- A draw **scores 0.5** for each side. `win_rate_A = mean(a_score)` where `a_score ∈ {0, 0.5, 1}`.
+- A separate `draw_rate` per config is reported alongside `win_rate_A`.
+
+CSV impact (schema_version bumped to 2): `winner_player` uses sentinel `0` on a draw (1 or 2 otherwise); `winner_key` is `"draw"` on a draw; `a_won` is **renamed to `a_score`** (values 0, 0.5, or 1); `is_draw` int column (0/1) is added. See Task 3 for the full column list.
 
 ---
 
@@ -41,12 +54,12 @@ tests/experiments/test_seed.py             # derive_game_seed determinism + swap
 tests/experiments/test_logging.py          # CSV schema pinned (exact columns + order + SCHEMA_VERSION); append/read round-trip
 tests/experiments/test_players_factory.py  # key+budget -> Player with expected name/budget; bad key raises
 tests/experiments/test_sweep.py            # 2-game smoke sweep end-to-end: CSV with exact columns + 2x2 swap rows; resumable; skip path
-tests/experiments/test_swap_resolution.py  # a_won / winner_key derivation units for both swap values
+tests/experiments/test_swap_resolution.py  # a_score / winner_key derivation units for both swap values + draw case
 
 tests/analysis/__init__.py
 tests/analysis/fixtures/results_fixture.csv # COMMITTED hand-built fixture with known answers (all 4 hypotheses)
 tests/analysis/test_load.py                # load + schema validation (rejects missing/extra/reordered columns)
-tests/analysis/test_aggregate.py           # win_rate=mean(a_won), std, per-swap breakdown, move_count means on fixture
+tests/analysis/test_aggregate.py           # win_rate=mean(a_score) (draws=0.5), draw_rate, std, per-swap breakdown, move_count means on fixture
 tests/analysis/test_plots.py               # each hypothesis PASS/FAIL on fixture; plot smoke (file written, no exception)
 ```
 
@@ -57,17 +70,17 @@ Types and contracts locked by this plan (used consistently across tasks):
 - `CSV_COLUMNS: list[str]` and `SCHEMA_VERSION: int` live in `logging.py`; the exact column order is asserted by a schema test.
 - `HypothesisResult` — `(hypothesis: str, statistic: float, threshold: float, passed: bool, detail: str)` namedtuple from `plots.py`.
 
-The exact CSV column order (26 columns, taken verbatim from the design doc's CSV row schema table and asserted in Task 3) is, in order:
+The exact CSV column order (28 columns, asserted in Task 3) is, in order:
 
 ```
 run_id, git_sha, schema_version, pairing_id, wall_set, n_walls, board_size,
 game_index, swap, game_seed, player_a_key, player_b_key, sims_a, sims_b,
-p1_key, winner_player, winner_key, a_won, move_count,
+p1_key, winner_player, winner_key, a_score, is_draw, move_count,
 a_total_move_time_s, b_total_move_time_s, a_avg_move_time_s, b_avg_move_time_s,
 a_total_sims, b_total_sims, duration_s
 ```
 
-The schema test in Task 3 pins this full list verbatim — do not guess or reorder; the design doc table is the source of truth.
+(`a_score` replaced `a_won`; `is_draw` added; `schema_version` = 2. The schema test in Task 3 pins this full list verbatim.)
 
 ---
 
@@ -389,9 +402,10 @@ EXPECTED_COLUMNS = [
     "sims_a",
     "sims_b",
     "p1_key",
-    "winner_player",
-    "winner_key",
-    "a_won",
+    "winner_player",   # 1 or 2; 0 = draw sentinel
+    "winner_key",      # player key of winner, or "draw"
+    "a_score",         # A's score: 1 win, 0.5 draw, 0 loss
+    "is_draw",         # 1 if the game was a draw, else 0
     "move_count",
     "a_total_move_time_s",
     "b_total_move_time_s",
@@ -408,8 +422,8 @@ def test_csv_columns_pinned_exactly():
     assert CSV_COLUMNS == EXPECTED_COLUMNS
 
 
-def test_schema_version_is_one():
-    assert SCHEMA_VERSION == 1
+def test_schema_version_is_two():
+    assert SCHEMA_VERSION == 2
 
 
 def _sample_row(**overrides):
@@ -431,7 +445,8 @@ def _sample_row(**overrides):
         "p1_key": "uct",
         "winner_player": 1,
         "winner_key": "uct",
-        "a_won": 1,
+        "a_score": 1,
+        "is_draw": 0,
         "move_count": 41,
         "a_total_move_time_s": 1.5,
         "b_total_move_time_s": 0.2,
@@ -487,7 +502,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'hexmcts.experiments.lo
 derivation, and resumable append/read helpers.
 
 One CSV row == one game. winner_player/move_count/per-move times/sims come from the
-sub-project-3 GameResult; winner_key/a_won are the harness's swap resolution (sweep.py).
+sub-project-3 GameResult; winner_key/a_score/is_draw are the harness's swap resolution (sweep.py).
 """
 from __future__ import annotations
 
@@ -498,9 +513,11 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 # Bumped only on incompatible CSV changes. Asserted by the schema test.
-SCHEMA_VERSION = 1
+# v2: renamed a_won -> a_score (values 0/0.5/1), added is_draw (0/1),
+#     winner_player now uses 0 as a draw sentinel; winner_key "draw" on draw.
+SCHEMA_VERSION = 2
 
-# Exact column order (design doc CSV row schema). The schema test pins this verbatim.
+# Exact column order (28 columns). The schema test pins this verbatim.
 CSV_COLUMNS: list[str] = [
     "run_id",
     "git_sha",
@@ -517,9 +534,10 @@ CSV_COLUMNS: list[str] = [
     "sims_a",
     "sims_b",
     "p1_key",
-    "winner_player",
-    "winner_key",
-    "a_won",
+    "winner_player",   # 1 or 2; 0 = draw sentinel
+    "winner_key",      # player key of winner, or "draw"
+    "a_score",         # A's score: 1 win, 0.5 draw, 0 loss
+    "is_draw",         # 1 if the game was a draw, else 0
     "move_count",
     "a_total_move_time_s",
     "b_total_move_time_s",
@@ -799,16 +817,17 @@ git commit -m "Add players factory mapping key+budget to Player"
 
 ---
 
-## Task 6: Color-swap resolution helpers (a_won / winner_key)
+## Task 6: Color-swap resolution helpers (a_score / winner_key / is_draw)
 
 **Files:**
 - Create: `src/hexmcts/experiments/sweep.py` (helpers first; the loop is added in Task 7)
 - Test: `tests/experiments/test_swap_resolution.py`
 
-The swap resolution turns the engine's `winner_player` (color 1/2) into A/B semantics:
+The swap resolution turns the engine's `winner_player` (color 1/2, or `None` on draw) into A/B semantics:
 - `swap=0`: A played color 1, B played color 2. `p1_key = A`.
 - `swap=1`: A played color 2, B played color 1. `p1_key = B`.
-`a_won = 1` iff A's color won. `winner_key` = the key of the player whose color won.
+- `a_score = 1` if A's color won, `0.5` if draw, `0` if B won. `winner_key` = the key of the winning player, or `"draw"`.
+- On a draw: `winner_player = 0` (sentinel), `winner_key = "draw"`, `a_score = 0.5`, `is_draw = 1`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -833,28 +852,51 @@ def test_swap0_a_is_p1_a_wins_when_color1_wins():
     res = resolve_swap(CFG, swap=0, winner_player=1)
     assert res.p1_key == "uct"
     assert res.winner_key == "uct"
-    assert res.a_won == 1
+    assert res.a_score == 1
+    assert res.is_draw == 0
 
 
 def test_swap0_b_wins_when_color2_wins():
     res = resolve_swap(CFG, swap=0, winner_player=2)
     assert res.p1_key == "uct"
     assert res.winner_key == "heuristic"
-    assert res.a_won == 0
+    assert res.a_score == 0
+    assert res.is_draw == 0
 
 
 def test_swap1_a_is_p2_a_wins_when_color2_wins():
     res = resolve_swap(CFG, swap=1, winner_player=2)
     assert res.p1_key == "heuristic"  # B moved first when swapped
     assert res.winner_key == "uct"    # A played color 2 and color 2 won
-    assert res.a_won == 1
+    assert res.a_score == 1
+    assert res.is_draw == 0
 
 
 def test_swap1_b_wins_when_color1_wins():
     res = resolve_swap(CFG, swap=1, winner_player=1)
     assert res.p1_key == "heuristic"
     assert res.winner_key == "heuristic"
-    assert res.a_won == 0
+    assert res.a_score == 0
+    assert res.is_draw == 0
+
+
+def test_draw_scores_half_for_each_side():
+    # winner_player=None signals a draw (R8).
+    res = resolve_swap(CFG, swap=0, winner_player=None)
+    assert res.p1_key == "uct"
+    assert res.winner_key == "draw"
+    assert res.a_score == 0.5
+    assert res.is_draw == 1
+
+
+def test_draw_score_same_regardless_of_swap():
+    # Both swap orientations of a draw must yield a_score=0.5.
+    res0 = resolve_swap(CFG, swap=0, winner_player=None)
+    res1 = resolve_swap(CFG, swap=1, winner_player=None)
+    assert res0.a_score == 0.5
+    assert res1.a_score == 0.5
+    assert res0.winner_key == "draw"
+    assert res1.winner_key == "draw"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -882,16 +924,21 @@ from .configs import ExperimentConfig
 
 @dataclass(frozen=True)
 class SwapResolution:
-    p1_key: str       # key of the player who actually moved first this game
-    winner_key: str   # key of the player whose color won
-    a_won: int        # 1 if player A won, else 0
+    p1_key: str        # key of the player who actually moved first this game
+    winner_key: str    # key of the player whose color won, or "draw"
+    a_score: float     # A's score: 1 win, 0.5 draw, 0 loss
+    is_draw: int       # 1 if the game was a draw, else 0
 
 
-def resolve_swap(config: ExperimentConfig, swap: int, winner_player: int) -> SwapResolution:
-    """Map engine color winner (1/2) to A/B semantics given the swap flag.
+def resolve_swap(
+    config: ExperimentConfig, swap: int, winner_player: int | None
+) -> SwapResolution:
+    """Map engine color winner (1/2, or None on draw) to A/B semantics given the swap flag.
 
     swap=0: A is color 1 (moves first), B is color 2.
     swap=1: A is color 2, B is color 1 (B moves first).
+
+    Draw (R8): winner_player=None -> winner_key="draw", a_score=0.5, is_draw=1.
     """
     if swap == 0:
         color1_key, color2_key = config.player_a_key, config.player_b_key
@@ -899,17 +946,22 @@ def resolve_swap(config: ExperimentConfig, swap: int, winner_player: int) -> Swa
         color1_key, color2_key = config.player_b_key, config.player_a_key
 
     p1_key = color1_key
+
+    if winner_player is None:
+        # Draw: both players score 0.5.
+        return SwapResolution(p1_key=p1_key, winner_key="draw", a_score=0.5, is_draw=1)
+
     winner_key = color1_key if winner_player == 1 else color2_key
-    a_won = 1 if winner_key == config.player_a_key else 0
-    return SwapResolution(p1_key=p1_key, winner_key=winner_key, a_won=a_won)
+    a_score = 1.0 if winner_key == config.player_a_key else 0.0
+    return SwapResolution(p1_key=p1_key, winner_key=winner_key, a_score=a_score, is_draw=0)
 ```
 
-> **Edge note (self-pairing H3/H4):** when `player_a_key == player_b_key` (e.g. `uct` vs `uct`), `winner_key` is the shared key for either color, and `a_won` is decided purely by color: `a_won = 1` iff (A's color == winning color). Because the same `game_index` is played at both `swap=0` and `swap=1` over the identical wall layout, `mean(a_won)` still cancels first-move advantage. The implementation above already produces this correctly — no special case needed.
+> **Edge note (self-pairing H3/H4):** when `player_a_key == player_b_key` (e.g. `uct` vs `uct`), `winner_key` is the shared key for either color, and `a_score` is decided purely by color: `a_score = 1` iff (A's color == winning color), `0.5` on a draw, `0` otherwise. Because the same `game_index` is played at both `swap=0` and `swap=1` over the identical wall layout, `mean(a_score)` still cancels first-move advantage. The implementation above already produces this correctly — no special case needed.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `python -m pytest tests/experiments/test_swap_resolution.py -v`
-Expected: PASS (4 tests)
+Expected: PASS (6 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -972,11 +1024,17 @@ def test_smoke_sweep_writes_exact_columns_and_2x2_swap_rows(tmp_path):
         assert sorted(int(r["swap"]) for r in sub) == [0, 1]
         # D9 R7: both swap orientations of a logical game share one game_seed (same walls).
         assert len({r["game_seed"] for r in sub}) == 1
-        # winner_key/a_won are consistent with each other.
+        # winner_key/a_score are consistent with each other.
         for r in sub:
-            won = r["winner_key"] == r["player_a_key"]
-            assert int(r["a_won"]) == (1 if won else 0)
-            assert int(r["winner_player"]) in (1, 2)
+            if r["winner_key"] == "draw":
+                assert float(r["a_score"]) == 0.5
+                assert int(r["winner_player"]) == 0
+                assert int(r["is_draw"]) == 1
+            else:
+                won = r["winner_key"] == r["player_a_key"]
+                assert float(r["a_score"]) == (1.0 if won else 0.0)
+                assert int(r["winner_player"]) in (1, 2)
+                assert int(r["is_draw"]) == 0
             assert int(r["board_size"]) == 9
 
 
@@ -1084,10 +1142,14 @@ def _build_row(
     game_seed: int,
     result,
 ) -> dict[str, object]:
-    res = resolve_swap(config, swap, int(result.winner))
+    # result.winner is PlayerId | None (None = draw, R8).
+    winner_player_raw: int | None = result.winner
+    res = resolve_swap(config, swap, winner_player_raw)
     # Color 1 = whoever moved first this game; color 2 = the other.
     a_total_t, a_avg_t, a_sims = _per_player_stats(result.moves, 1 if swap == 0 else 2)
     b_total_t, b_avg_t, b_sims = _per_player_stats(result.moves, 2 if swap == 0 else 1)
+    # winner_player CSV value: 0 = draw sentinel, 1 or 2 otherwise.
+    winner_player_csv = 0 if winner_player_raw is None else int(winner_player_raw)
     return {
         "run_id": run_id,
         "git_sha": git_sha,
@@ -1104,9 +1166,10 @@ def _build_row(
         "sims_a": config.sims_a,
         "sims_b": config.sims_b,
         "p1_key": res.p1_key,
-        "winner_player": int(result.winner),
+        "winner_player": winner_player_csv,
         "winner_key": res.winner_key,
-        "a_won": res.a_won,
+        "a_score": res.a_score,
+        "is_draw": res.is_draw,
         "move_count": int(result.n_moves),
         "a_total_move_time_s": a_total_t,
         "b_total_move_time_s": b_total_t,
@@ -1259,38 +1322,38 @@ The fixture is hand-built with known answers covering all four hypotheses. It is
 Create `tests/analysis/fixtures/results_fixture.csv` with this exact content. It encodes deliberate, known-answer outcomes (see comments below the block — do not put comments in the CSV itself):
 
 ```
-run_id,git_sha,schema_version,pairing_id,wall_set,n_walls,board_size,game_index,swap,game_seed,player_a_key,player_b_key,sims_a,sims_b,p1_key,winner_player,winner_key,a_won,move_count,a_total_move_time_s,b_total_move_time_s,a_avg_move_time_s,b_avg_move_time_s,a_total_sims,b_total_sims,duration_s
-fix,sha,1,uct_vs_heuristic,A,0,9,0,0,1,uct,heuristic,500,0,uct,1,uct,1,40,2.0,0.4,0.10,0.02,10000,0,2.4
-fix,sha,1,uct_vs_heuristic,A,0,9,0,1,2,uct,heuristic,500,0,heuristic,2,uct,1,42,2.1,0.4,0.10,0.02,10500,0,2.5
-fix,sha,1,uct_vs_heuristic,A,0,9,1,0,3,uct,heuristic,500,0,uct,1,uct,1,38,2.0,0.4,0.10,0.02,9500,0,2.4
-fix,sha,1,uct_vs_heuristic,A,0,9,1,1,4,uct,heuristic,500,0,heuristic,1,heuristic,0,44,2.2,0.4,0.10,0.02,11000,0,2.6
-fix,sha,1,rave_vs_uct,A,0,9,0,0,5,rave,uct,500,500,rave,1,rave,1,40,1.5,1.5,0.07,0.07,10000,10000,3.0
-fix,sha,1,rave_vs_uct,A,0,9,0,1,6,rave,uct,500,500,uct,2,rave,1,40,1.5,1.5,0.07,0.07,10000,10000,3.0
-fix,sha,1,rave_vs_uct,A,0,9,1,0,7,rave,uct,500,500,rave,2,uct,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
-fix,sha,1,rave_vs_uct,A,0,9,1,1,8,rave,uct,500,500,uct,2,rave,1,40,1.5,1.5,0.07,0.07,10000,10000,3.0
-fix,sha,1,uct_budget,A,0,9,0,0,9,uct,uct,500,500,uct,1,uct,1,40,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_budget,A,0,9,0,1,10,uct,uct,500,500,uct,2,uct,0,40,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_budget,A,0,9,1,0,11,uct,uct,500,500,uct,2,uct,0,40,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_budget,A,0,9,1,1,12,uct,uct,500,500,uct,1,uct,1,40,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_budget,A,0,9,2,0,13,uct,uct,2000,2000,uct,1,uct,1,40,4.0,4.0,0.20,0.20,40000,40000,8.0
-fix,sha,1,uct_budget,A,0,9,2,1,14,uct,uct,2000,2000,uct,1,uct,0,40,4.0,4.0,0.20,0.20,40000,40000,8.0
-fix,sha,1,uct_budget,A,0,9,3,0,15,uct,uct,2000,2000,uct,1,uct,1,40,4.0,4.0,0.20,0.20,40000,40000,8.0
-fix,sha,1,uct_budget,A,0,9,3,1,16,uct,uct,2000,2000,uct,2,uct,1,40,4.0,4.0,0.20,0.20,40000,40000,8.0
-fix,sha,1,uct_walls,B,5,9,0,0,17,uct,uct,500,500,uct,1,uct,1,50,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,B,5,9,0,1,18,uct,uct,500,500,uct,2,uct,1,50,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,B,5,9,1,0,19,uct,uct,500,500,uct,1,uct,1,50,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,B,5,9,1,1,20,uct,uct,500,500,uct,1,uct,0,50,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,D,15,9,0,0,21,uct,uct,500,500,uct,2,uct,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,D,15,9,0,1,22,uct,uct,500,500,uct,2,uct,1,30,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,D,15,9,1,0,23,uct,uct,500,500,uct,2,uct,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
-fix,sha,1,uct_walls,D,15,9,1,1,24,uct,uct,500,500,uct,2,uct,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
+run_id,git_sha,schema_version,pairing_id,wall_set,n_walls,board_size,game_index,swap,game_seed,player_a_key,player_b_key,sims_a,sims_b,p1_key,winner_player,winner_key,a_score,is_draw,move_count,a_total_move_time_s,b_total_move_time_s,a_avg_move_time_s,b_avg_move_time_s,a_total_sims,b_total_sims,duration_s
+fix,sha,2,uct_vs_heuristic,A,0,9,0,0,1,uct,heuristic,500,0,uct,1,uct,1,0,40,2.0,0.4,0.10,0.02,10000,0,2.4
+fix,sha,2,uct_vs_heuristic,A,0,9,0,1,2,uct,heuristic,500,0,heuristic,2,uct,1,0,42,2.1,0.4,0.10,0.02,10500,0,2.5
+fix,sha,2,uct_vs_heuristic,A,0,9,1,0,3,uct,heuristic,500,0,uct,1,uct,1,0,38,2.0,0.4,0.10,0.02,9500,0,2.4
+fix,sha,2,uct_vs_heuristic,A,0,9,1,1,4,uct,heuristic,500,0,heuristic,1,heuristic,0,0,44,2.2,0.4,0.10,0.02,11000,0,2.6
+fix,sha,2,rave_vs_uct,A,0,9,0,0,5,rave,uct,500,500,rave,1,rave,1,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,rave_vs_uct,A,0,9,0,1,6,rave,uct,500,500,uct,2,rave,1,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,rave_vs_uct,A,0,9,1,0,7,rave,uct,500,500,rave,2,uct,0,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,rave_vs_uct,A,0,9,1,1,8,rave,uct,500,500,uct,2,rave,1,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,uct_budget,A,0,9,0,0,9,uct,uct,500,500,uct,1,uct,1,0,40,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_budget,A,0,9,0,1,10,uct,uct,500,500,uct,2,uct,0,0,40,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_budget,A,0,9,1,0,11,uct,uct,500,500,uct,2,uct,0,0,40,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_budget,A,0,9,1,1,12,uct,uct,500,500,uct,1,uct,1,0,40,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_budget,A,0,9,2,0,13,uct,uct,2000,2000,uct,1,uct,1,0,40,4.0,4.0,0.20,0.20,40000,40000,8.0
+fix,sha,2,uct_budget,A,0,9,2,1,14,uct,uct,2000,2000,uct,1,uct,0,0,40,4.0,4.0,0.20,0.20,40000,40000,8.0
+fix,sha,2,uct_budget,A,0,9,3,0,15,uct,uct,2000,2000,uct,1,uct,1,0,40,4.0,4.0,0.20,0.20,40000,40000,8.0
+fix,sha,2,uct_budget,A,0,9,3,1,16,uct,uct,2000,2000,uct,2,uct,1,0,40,4.0,4.0,0.20,0.20,40000,40000,8.0
+fix,sha,2,uct_walls,B,5,9,0,0,17,uct,uct,500,500,uct,1,uct,1,0,50,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,B,5,9,0,1,18,uct,uct,500,500,uct,2,uct,1,0,50,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,B,5,9,1,0,19,uct,uct,500,500,uct,1,uct,1,0,50,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,B,5,9,1,1,20,uct,uct,500,500,uct,1,uct,0,0,50,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,D,15,9,0,0,21,uct,uct,500,500,uct,2,uct,0,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,D,15,9,0,1,22,uct,uct,500,500,uct,2,uct,1,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,D,15,9,1,0,23,uct,uct,500,500,uct,2,uct,0,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_walls,D,15,9,1,1,24,uct,uct,500,500,uct,0,draw,0.5,1,30,1.0,1.0,0.05,0.05,10000,10000,2.0
 ```
 
 Known answers encoded in this fixture (used by Tasks 9 & 10):
-- **H1** `uct_vs_heuristic` (wall set A): 4 rows, `a_won = [1,1,1,0]` -> `win_rate_A = 0.75 >= 0.60` -> **PASS**.
-- **H2** `rave_vs_uct`: `a_won = [1,1,0,1]` -> `win_rate_A = 0.75 >= 0.55` -> **PASS**.
-- **H3** `uct_budget`: at 500 sims `a_won = [1,0,0,1]` -> 0.50; at 2000 sims `a_won = [1,0,1,1]` -> 0.75. Δ = 0.25 >= 0.10. `a_avg_move_time_s` 0.05 -> 0.20 ratio = 4.0 >= 2.0 -> **PASS** (both panels).
-- **H4** `uct_walls`: B `a_won=[1,1,1,0]` -> 0.75; D `a_won=[0,1,0,0]` -> 0.25. |Δ(B->D)| = 0.50 >= 0.10. mean `move_count` B = 50, D = 30 -> drop = (50-30)/50 = 0.40 >= 0.10 -> **PASS** (both panels).
+- **H1** `uct_vs_heuristic` (wall set A): 4 rows, `a_score = [1,1,1,0]` -> `win_rate_A = 0.75 >= 0.60`, `draw_rate = 0.0` -> **PASS**.
+- **H2** `rave_vs_uct`: `a_score = [1,1,0,1]` -> `win_rate_A = 0.75 >= 0.55` -> **PASS**.
+- **H3** `uct_budget`: at 500 sims `a_score = [1,0,0,1]` -> 0.50; at 2000 sims `a_score = [1,0,1,1]` -> 0.75. Δ = 0.25 >= 0.10. `a_avg_move_time_s` 0.05 -> 0.20 ratio = 4.0 >= 2.0 -> **PASS** (both panels).
+- **H4** `uct_walls`: B `a_score=[1,1,1,0]` -> 0.75; D `a_score=[0,1,0,0.5]` -> mean(1.5/4) = 0.375. |Δ(B->D)| = 0.375 >= 0.10. mean `move_count` B = 50, D = 30 -> drop = (50-30)/50 = 0.40 >= 0.10 -> **PASS** (both panels). Draw row: game_seed=24, winner_player=0, winner_key="draw", a_score=0.5, is_draw=1.
 
 - [ ] **Step 2: Write the failing test**
 
@@ -1315,15 +1378,16 @@ def test_load_returns_all_rows_with_expected_columns():
 
 def test_load_types_numeric_columns():
     df = load_results(FIXTURE)
-    assert df["a_won"].dtype.kind in ("i", "u")
+    assert df["a_score"].dtype.kind == "f"      # 0, 0.5, or 1 — stored as float
+    assert df["is_draw"].dtype.kind in ("i", "u")
     assert df["move_count"].dtype.kind in ("i", "u")
     assert df["a_avg_move_time_s"].dtype.kind == "f"
 
 
 def test_load_rejects_missing_column(tmp_path):
     bad = tmp_path / "bad.csv"
-    # Header missing 'a_won'.
-    cols = [c for c in CSV_COLUMNS if c != "a_won"]
+    # Header missing 'a_score'.
+    cols = [c for c in CSV_COLUMNS if c != "a_score"]
     bad.write_text(",".join(cols) + "\n")
     with pytest.raises(ValueError, match="schema"):
         load_results(bad)
@@ -1365,12 +1429,13 @@ _INT_COLUMNS = (
     "sims_a",
     "sims_b",
     "winner_player",
-    "a_won",
+    "is_draw",
     "move_count",
     "a_total_sims",
     "b_total_sims",
 )
 _FLOAT_COLUMNS = (
+    "a_score",          # 0, 0.5, or 1 (draw = 0.5)
     "a_total_move_time_s",
     "b_total_move_time_s",
     "a_avg_move_time_s",
@@ -1413,7 +1478,7 @@ git commit -m "Add results loader with schema validation and fixture CSV"
 - Create: `src/hexmcts/analysis/aggregate.py`
 - Test: `tests/analysis/test_aggregate.py`
 
-A config is identified by `(pairing_id, wall_set, sims_a, sims_b)` (the dimensions that vary across the matrix). `win_rate_A = mean(a_won)` over all rows of the config (both swap values); `a_won_std` / `move_count_std` are population std; per-swap breakdown is `a_won` grouped by `swap`; timing/sim means use the per-row means.
+A config is identified by `(pairing_id, wall_set, sims_a, sims_b)` (the dimensions that vary across the matrix). `win_rate_A = mean(a_score)` over all rows of the config (both swap values; draws contribute 0.5); `a_score_std` / `move_count_std` are population std; `draw_rate = mean(is_draw)` per config; per-swap breakdown is `a_score` grouped by `swap`; timing/sim means use the per-row means.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1435,23 +1500,23 @@ def _row(agg, **filt):
     return sub.iloc[0]
 
 
-def test_win_rate_is_mean_a_won():
+def test_win_rate_is_mean_a_score():
     agg = aggregate_configs(load_results(FIXTURE))
     h1 = _row(agg, pairing_id="uct_vs_heuristic", wall_set="A")
-    assert h1["win_rate_A"] == 0.75   # [1,1,1,0]
+    assert h1["win_rate_A"] == 0.75   # a_score=[1,1,1,0], draws contribute 0.5
     assert h1["n_games"] == 4
 
 
 def test_h2_win_rate():
     agg = aggregate_configs(load_results(FIXTURE))
     h2 = _row(agg, pairing_id="rave_vs_uct", wall_set="A")
-    assert h2["win_rate_A"] == 0.75   # [1,1,0,1]
+    assert h2["win_rate_A"] == 0.75   # a_score=[1,1,0,1]
 
 
 def test_per_swap_breakdown_present():
     agg = aggregate_configs(load_results(FIXTURE))
     h1 = _row(agg, pairing_id="uct_vs_heuristic", wall_set="A")
-    # swap=0 rows a_won=[1,1] -> 1.0 ; swap=1 rows a_won=[1,0] -> 0.5
+    # swap=0 rows a_score=[1,1] -> 1.0 ; swap=1 rows a_score=[1,0] -> 0.5
     assert h1["win_rate_A_swap0"] == 1.0
     assert h1["win_rate_A_swap1"] == 0.5
 
@@ -1460,10 +1525,20 @@ def test_budget_configs_distinguished_by_sims():
     agg = aggregate_configs(load_results(FIXTURE))
     low = _row(agg, pairing_id="uct_budget", sims_a=500)
     high = _row(agg, pairing_id="uct_budget", sims_a=2000)
-    assert low["win_rate_A"] == 0.50    # [1,0,0,1]
-    assert high["win_rate_A"] == 0.75   # [1,0,1,1]
+    assert low["win_rate_A"] == 0.50    # a_score=[1,0,0,1]
+    assert high["win_rate_A"] == 0.75   # a_score=[1,0,1,1]
     assert low["avg_a_move_time_s"] == 0.05
     assert high["avg_a_move_time_s"] == 0.20
+
+
+def test_draw_rate_reported_per_config():
+    agg = aggregate_configs(load_results(FIXTURE))
+    # uct_walls D has one drawn row out of four -> draw_rate = 0.25
+    d = _row(agg, pairing_id="uct_walls", wall_set="D")
+    assert abs(d["draw_rate"] - 0.25) < 1e-9
+    # H1 has no draws -> draw_rate = 0
+    h1 = _row(agg, pairing_id="uct_vs_heuristic", wall_set="A")
+    assert h1["draw_rate"] == 0.0
 
 
 def test_move_count_mean_per_wall_set():
@@ -1474,9 +1549,16 @@ def test_move_count_mean_per_wall_set():
     assert d["mean_move_count"] == 30.0
 
 
+def test_h4_d_win_rate_accounts_for_draw():
+    # D a_score=[0,1,0,0.5] -> mean=0.375
+    agg = aggregate_configs(load_results(FIXTURE))
+    d = _row(agg, pairing_id="uct_walls", wall_set="D")
+    assert abs(d["win_rate_A"] - 0.375) < 1e-9
+
+
 def test_std_columns_exist_and_are_nonnegative():
     agg = aggregate_configs(load_results(FIXTURE))
-    assert (agg["a_won_std"] >= 0).all()
+    assert (agg["a_score_std"] >= 0).all()
     assert (agg["move_count_std"] >= 0).all()
 ```
 
@@ -1489,11 +1571,11 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'hexmcts.analysis.aggre
 
 ```python
 # src/hexmcts/analysis/aggregate.py
-"""Per-config aggregation: swap-cancelled win rate, stability std, per-swap split, means.
+"""Per-config aggregation: swap-cancelled win rate, draw rate, std, per-swap split, means.
 
-A config is keyed by (pairing_id, wall_set, sims_a, sims_b). win_rate_A = mean(a_won) over
-all rows (both swap values) — this is the first-move-advantage-cancelled win rate, since
-half the rows have A moving first and half second. Per-swap win rates are reported so a large
+A config is keyed by (pairing_id, wall_set, sims_a, sims_b). win_rate_A = mean(a_score) over
+all rows (both swap values; draws contribute 0.5) — this is the first-move-advantage-cancelled
+win rate. draw_rate = mean(is_draw) per config. Per-swap win rates are reported so a large
 gap flags a first-move artifact rather than algorithm strength.
 """
 from __future__ import annotations
@@ -1507,7 +1589,7 @@ def _swap_win_rate(group: pd.DataFrame, swap_value: int) -> float:
     sub = group[group["swap"] == swap_value]
     if len(sub) == 0:
         return float("nan")
-    return float(sub["a_won"].mean())
+    return float(sub["a_score"].mean())
 
 
 def aggregate_configs(df: pd.DataFrame) -> pd.DataFrame:
@@ -1525,8 +1607,9 @@ def aggregate_configs(df: pd.DataFrame) -> pd.DataFrame:
                 "player_b_key": group["player_b_key"].iloc[0],
                 "n_walls": int(group["n_walls"].iloc[0]),
                 "n_games": int(len(group)),
-                "win_rate_A": float(group["a_won"].mean()),
-                "a_won_std": float(group["a_won"].std(ddof=0)),
+                "win_rate_A": float(group["a_score"].mean()),   # draws count as 0.5
+                "draw_rate": float(group["is_draw"].mean()),     # fraction of drawn games
+                "a_score_std": float(group["a_score"].std(ddof=0)),
                 "win_rate_A_swap0": _swap_win_rate(group, 0),
                 "win_rate_A_swap1": _swap_win_rate(group, 1),
                 "mean_move_count": float(group["move_count"].mean()),
@@ -1543,7 +1626,7 @@ def aggregate_configs(df: pd.DataFrame) -> pd.DataFrame:
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `python -m pytest tests/analysis/test_aggregate.py -v`
-Expected: PASS (6 tests)
+Expected: PASS (8 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -1648,6 +1731,10 @@ headless in CI. Thresholds come straight from the design doc:
   H2: RAVE win_rate_A >= 0.55 vs UCT at 500 sims.
   H3: sims 500->2000 raises win-rate by >= 0.10 AND >= 2x avg move time.
   H4: walls 5->15 shift win-rate by >= 0.10 AND shorten game by >= 10%.
+
+Draw handling (R8): win_rate_A = mean(a_score); draws contribute 0.5 to the rate rather than
+being omitted or counted as losses. draw_rate (mean(is_draw) per config) is shown in the plot
+subtitle where relevant (especially H4 at wall set D where draws are most likely at ~15 walls).
 """
 from __future__ import annotations
 
@@ -1696,19 +1783,21 @@ def plot_h1(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, Hyp
     overall = float(rows["win_rate_A"].mean())
     threshold = 0.60
     passed = overall >= threshold
+    # win_rate_A = mean(a_score); draws count as 0.5.
+    draw_info = f"  draw_rate: {rows.set_index('wall_set')['draw_rate'].to_dict()}"
 
     fig, ax = plt.subplots()
     ax.bar(rows["wall_set"], rows["win_rate_A"], color="steelblue")
     ax.axhline(threshold, color="red", linestyle="--", label=f"{threshold:.0%} target")
     ax.set_ylim(0, 1)
     ax.set_xlabel("wall set")
-    ax.set_ylabel("UCT win rate vs heuristic")
+    ax.set_ylabel("UCT win rate vs heuristic (draws=0.5)")
     ax.set_title("H1: UCT vs heuristic")
     ax.legend()
     path = _save(fig, outdir, "h1_uct_vs_heuristic.png")
     return path, HypothesisResult(
         "H1", overall, threshold, passed,
-        f"UCT win_rate (mean over wall sets) = {overall:.3f} (target >= {threshold})",
+        f"UCT win_rate (mean over wall sets) = {overall:.3f} (target >= {threshold}){draw_info}",
     )
 
 
@@ -1719,7 +1808,7 @@ def plot_h2(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, Hyp
     passed = stat >= threshold
 
     fig, ax = plt.subplots()
-    ax.bar(["RAVE vs UCT"], [stat], yerr=[float(row["a_won_std"])], color="seagreen", capsize=6)
+    ax.bar(["RAVE vs UCT"], [stat], yerr=[float(row["a_score_std"])], color="seagreen", capsize=6)
     ax.axhline(threshold, color="red", linestyle="--", label=f"{threshold:.0%} target")
     ax.set_ylim(0, 1)
     ax.set_ylabel("RAVE win rate (500 sims)")
@@ -1774,10 +1863,16 @@ def plot_h4(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, Hyp
     )
     win_thresh, drop_thresh = 0.10, 0.10
     passed = win_delta >= win_thresh and move_drop >= drop_thresh
+    # Note: win_rate_A = mean(a_score); draws count 0.5. draw_rate at D is reported in detail
+    # because ~15-wall games have the highest draw probability (~12% at full fill).
+    draw_rate_d = float(d["draw_rate"])
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     axes[0].plot(rows["wall_set"], rows["win_rate_A"], marker="o", color="teal")
-    axes[0].set_title(f"win rate across walls (|B->D delta| {win_delta:.2f}, need >= {win_thresh})")
+    axes[0].set_title(
+        f"win rate across walls (|B->D delta| {win_delta:.2f}, need >= {win_thresh})\n"
+        f"draw_rate at D={draw_rate_d:.2%} (draws count as 0.5)"
+    )
     axes[0].set_ylim(0, 1)
     axes[0].set_xlabel("wall set")
     axes[1].bar(rows["wall_set"], rows["mean_move_count"], color="brown")
@@ -1788,7 +1883,8 @@ def plot_h4(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, Hyp
     return path, HypothesisResult(
         "H4", win_delta, win_thresh, passed,
         f"|win-rate B->D delta| = {win_delta:.3f} (>= {win_thresh}); "
-        f"move-count drop = {move_drop:.1%} (>= {drop_thresh:.0%})",
+        f"move-count drop = {move_drop:.1%} (>= {drop_thresh:.0%}); "
+        f"draw_rate at D = {draw_rate_d:.2%}",
     )
 
 
@@ -2076,21 +2172,21 @@ git commit -m "Ignore results output directory"
 **1. Spec coverage** (design doc + D9):
 - `ExperimentConfig` frozen dataclass with all 8 fields + `configs.py` matrix (PAIRINGS, WALL_SETS A/B/C/D=0/5/10/15, per-hypothesis sim budgets) — Task 2 ✓
 - Deterministic `game_seed` from run_seed+config+index (NOT swap, per D9 R7 — both swap orientations share a wall layout; stable cross-process hash) + determinism test — Tasks 3 & 4 ✓
-- `logging.py` owns exact CSV column list/order + `schema_version`, asserted in a schema test — Task 3 ✓
+- `logging.py` owns exact CSV column list/order (28 cols, schema_version=2) + `schema_version`, asserted in a schema test — Task 3 ✓
 - `players_factory` mapping the four keys + budget -> Player — Task 5 ✓
 - `sweep.py` loop (configs × game_index × swap), append rows, resumable skip of present rows, catch+record `BoardGenerationError`, even-`games_per_config` requirement (enforced in `ExperimentConfig` + re-asserted in loop) — Tasks 6 & 7 ✓
 - `analysis/load.py` load + schema validate — Task 8 ✓
-- `analysis/aggregate.py` swap-cancelled `win_rate = mean(a_won)`, std dev, per-swap breakdown, move-count means, timing/sim means — Task 9 ✓
+- `analysis/aggregate.py` swap-cancelled `win_rate_A = mean(a_score)` (draws=0.5), `draw_rate = mean(is_draw)`, `a_score_std`, per-swap breakdown, move-count means, timing/sim means — Task 9 ✓
 - `analysis/plots.py` one function per hypothesis writing a PNG + PASS/FAIL vs threshold; `write_summary` -> `summary.csv` — Task 10 ✓
 - `cli.py` `python -m hexmcts.experiments run|analyze` + `__main__.py` — Task 11 ✓
 - Output to gitignored `results/` — Task 12 ✓
 - D9 R4 (per-player totals/means derived from MoveRecord list, not struct fields) — `_per_player_stats` in Task 7 ✓
 - D9 R5 (BoardGenerationError = rare safety-net skip, recorded, never silently retried) — Task 7 ✓
 - D9 R6 defaults (games_per_config=40 even; H3/H4 reference = UCT) — Tasks 2 & 7 ✓
-- Tests required by the brief: 2-game smoke sweep producing CSV with exact columns + 2×2 swap rows (Task 7) ✓; CSV schema pinned (Task 3) ✓; seed determinism with winner/move_count stable & timing excluded — note below ✓; color-swap a_won/winner_key units (Task 6) ✓; aggregate + each hypothesis PASS/FAIL on committed fixture CSV (Tasks 8–10) ✓; plot smoke (Task 10) ✓.
+- Tests required by the brief: 2-game smoke sweep producing CSV with exact columns + 2×2 swap rows (Task 7) ✓; CSV schema pinned (Task 3) ✓; seed determinism with winner/move_count stable & timing excluded — note below ✓; color-swap a_score/winner_key units including draw case (Task 6) ✓; aggregate + draw_rate + each hypothesis PASS/FAIL on committed fixture CSV (Tasks 8–10) ✓; plot smoke (Task 10) ✓.
 
 **Note on "seed determinism: winner/move_count stable, timing excluded":** Task 4 pins `derive_game_seed` determinism (the harness's only randomness source). The stronger claim — same seed ⇒ identical `winner`/`move_count` while timing varies — is the sub-project-3 runner's determinism contract (mcts-framework design, "Determinism" edge case), already tested there against the actual players. The smoke sweep (Task 7) exercises the harness end-to-end with real players; re-asserting bit-for-bit game replay here would duplicate sub-project-3's test and require the real player implementations. The harness guarantees identical *inputs* (seed) to that contract.
 
 **2. Placeholder scan:** No "TBD"/"TODO"/"similar to"/"handle edge cases" left. Every code step contains complete code. The one implementer judgement call (exact `hexmcts.players` class names for RAVE/heuristic-sim) is flagged explicitly in Task 5 with concrete fallback names, because those names are owned by sub-projects 3/4 and not re-decidable here.
 
-**3. Type consistency:** `ExperimentConfig` field names identical across configs/sweep/swap-resolution. `derive_game_seed` signature `(run_seed, pairing_id, wall_set, sims_a, sims_b, game_index, swap)` identical in Tasks 3, 4, 7. `CSV_COLUMNS` defined once (Task 3), imported by tests (Tasks 3, 7) and `load.py` (Task 8). `make_player(key, sims)` consistent Tasks 5 & 7. `resolve_swap`/`SwapResolution` consistent Tasks 6 & 7. `aggregate_configs` output columns (`win_rate_A`, `a_won_std`, `win_rate_A_swap0/1`, `mean_move_count`, `move_count_std`, `avg_a_move_time_s`, `sims_a`, etc.) match exactly what `plots.py` (Task 10) and the aggregate tests (Task 9) read. `HypothesisResult` fields consistent Tasks 10. `run_sweep` keyword signature consistent Tasks 7 & 11.
+**3. Type consistency:** `ExperimentConfig` field names identical across configs/sweep/swap-resolution. `derive_game_seed` signature `(run_seed, pairing_id, wall_set, sims_a, sims_b, game_index)` identical in Tasks 3, 4, 7 (no `swap` parameter, per D9 R7). `CSV_COLUMNS` defined once (Task 3, 28 cols, schema_version=2), imported by tests (Tasks 3, 7) and `load.py` (Task 8). `make_player(key, sims)` consistent Tasks 5 & 7. `resolve_swap`/`SwapResolution` (fields: `p1_key`, `winner_key`, `a_score`, `is_draw`) consistent Tasks 6 & 7. `aggregate_configs` output columns (`win_rate_A`, `draw_rate`, `a_score_std`, `win_rate_A_swap0/1`, `mean_move_count`, `move_count_std`, `avg_a_move_time_s`, `sims_a`, etc.) match exactly what `plots.py` (Task 10) and the aggregate tests (Task 9) read. `HypothesisResult` fields consistent Tasks 10. `run_sweep` keyword signature consistent Tasks 7 & 11.

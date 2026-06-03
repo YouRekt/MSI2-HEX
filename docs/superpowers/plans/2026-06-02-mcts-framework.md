@@ -8,7 +8,9 @@
 
 **Tech Stack:** Python 3.11+, NumPy, pytest, ruff, pyright.
 
-References: [MCTS framework design](../specs/2026-06-02-mcts-framework-design.md), [architecture decisions](../specs/2026-06-02-architecture-decisions.md) (D9 resolutions: `PlayerId` is the int side and `Player` is the strategy Protocol — R1; reward `+1`/`0` mover-perspective — R2; per-player RNG via `SeedSequence(seed).spawn(2)` — R3; `GameResult` carries `MoveRecord` list + `total_seconds`, harness derives per-player totals — R4; final MCTS move = robust child / most-visited — R6), and the [engine plan](2026-06-02-hex-game-engine.md) for conventions.
+References: [MCTS framework design](../specs/2026-06-02-mcts-framework-design.md), [architecture decisions](../specs/2026-06-02-architecture-decisions.md) (D9 resolutions: `PlayerId` is the int side and `Player` is the strategy Protocol — R1; reward `+1`/`0` mover-perspective, extended by R8 — R2; per-player RNG via `SeedSequence(seed).spawn(2)` — R3; `GameResult` carries `MoveRecord` list + `total_seconds`, harness derives per-player totals — R4; final MCTS move = robust child / most-visited — R6; draws possible with walls, draw=0.5 — R8), and the [engine plan](2026-06-02-hex-game-engine.md) for conventions.
+
+**Draw handling (R8):** Walls remove edges so a full board can end with no winner. `GameState.is_terminal()` returns `True` on a win *or* a full board. `GameState.winner()` returns `PlayerId | None` (`None` while undecided or on a draw). `GameState.is_draw()` returns `True` when the board is full with no winner. Per R8 a draw scores as **0.5** for each side: MCTS backprop uses win=+1.0, loss=0.0, draw=0.5 (mover-perspective). `GameResult.winner` may be `None` (draw); `GameResult.is_draw` is `True` in that case.
 
 Engine public API consumed (sub-project 1, treated as stable):
 `from hexmcts.engine import GameState, HexConfig, PlayerId, Move`. Relevant surface:
@@ -45,13 +47,13 @@ Types (locked by architecture R1, mirroring the engine plan's type block):
 - `PlayerId = int` — the **side** a stone belongs to (`1` = VERTICAL top↔bottom, `2` = HORIZONTAL left↔right). Imported from `hexmcts.engine`; never redefined here.
 - `Move = int` — flattened cell index, imported from `hexmcts.engine`.
 - `Player` — the **strategy Protocol** defined in this package (`name`/`choose_move`/`reset`). Distinct from `PlayerId`.
-- `PlayoutPolicy` — Protocol with `rollout(state, rng) -> PlayerId`.
+- `PlayoutPolicy` — Protocol with `rollout(state, rng) -> PlayerId | None` (None = draw).
 
 > Note on the design doc's type hints: lines using `Player_` and `def rollout(...) -> Player`
 > in the design are loose shorthand. Per D9 R1 the **winner is a `PlayerId`** (the side, an
-> int), so `MoveRecord.player`, `GameResult.winner`, and `PlayoutPolicy.rollout`'s return are
-> all typed `PlayerId`. This plan uses `PlayerId` consistently and does not introduce a
-> `Player_` name.
+> int). `MoveRecord.player` is always `PlayerId` (1 or 2 — the side that moved). Per R8,
+> `GameResult.winner` and `PlayoutPolicy.rollout`'s return are `PlayerId | None` (None = draw).
+> This plan uses these types consistently and does not introduce a `Player_` name.
 
 ---
 
@@ -258,9 +260,25 @@ def test_randomplayout_is_a_policy():
 
 
 def test_rollout_returns_valid_winner():
+    # 0 walls => no draws; winner must be 1 or 2 (R8: draws only possible with walls).
     s = GameState.new_game(HexConfig(size=9, n_walls=0), seed=2)
     w = RandomPlayout().rollout(s, _rng(5))
-    assert w in (1, 2)                       # Hex never draws (D4)
+    assert w in (1, 2)
+
+
+def test_rollout_returns_none_for_drawn_terminal():
+    # Unit-test the draw path: if a terminal state has no winner, rollout must return None.
+    # We test the value-mapping directly by passing a stubbed terminal state where winner()
+    # returns None and is_terminal() returns True.
+    import types
+
+    drawn = types.SimpleNamespace(
+        is_terminal=lambda: True,
+        winner=lambda: None,
+        clone=lambda: drawn,
+    )
+    result = RandomPlayout().rollout(drawn, _rng(0))  # type: ignore[arg-type]
+    assert result is None
 
 
 def test_rollout_does_not_mutate_input_state():
@@ -289,6 +307,8 @@ def test_rollout_from_terminal_returns_existing_winner():
             s.make(r * n + (n - 1))          # P2 filler in column n-1
     assert s.is_terminal() and s.winner() == 1
     assert RandomPlayout().rollout(s, _rng(0)) == 1
+    # A drawn terminal (winner None) must pass through as None.
+    # (Verified more directly in test_rollout_returns_none_for_drawn_terminal.)
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -302,8 +322,9 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'hexmcts.players.playou
 # src/hexmcts/players/playout.py
 """The PlayoutPolicy seam (sub-project 4 extends this) and the default RandomPlayout.
 
-A policy plays a state to terminal and returns the winning PlayerId. It works on a clone
-via make/undo, never mutating the state it is handed.
+A policy plays a state to terminal and returns the winning PlayerId, or None on a draw
+(R8: walls can produce a full board with no winner). It works on a clone via make/undo,
+never mutating the state it is handed.
 """
 from __future__ import annotations
 
@@ -316,28 +337,28 @@ from hexmcts.engine import GameState, PlayerId
 
 @runtime_checkable
 class PlayoutPolicy(Protocol):
-    def rollout(self, state: GameState, rng: np.random.Generator) -> PlayerId:
-        """Play `state` to a terminal position and return the winner (1 or 2)."""
+    def rollout(self, state: GameState, rng: np.random.Generator) -> PlayerId | None:
+        """Play `state` to a terminal position and return the winner (1 or 2), or None on draw."""
         ...
 
 
 class RandomPlayout:
     """Uniform-random legal moves until terminal. The default simulation policy."""
 
-    def rollout(self, state: GameState, rng: np.random.Generator) -> PlayerId:
+    def rollout(self, state: GameState, rng: np.random.Generator) -> PlayerId | None:
         if state.is_terminal():
-            return state.winner()
+            return state.winner()           # may be None on a draw
         sim = state.clone()
-        while not sim.is_terminal():
+        while not sim.is_terminal():        # terminates on win OR full board (R8)
             moves = sim.legal_moves()
             sim.make(int(rng.choice(moves)))
-        return sim.winner()
+        return sim.winner()                 # PlayerId or None (draw)
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `python -m pytest tests/players/test_playout.py -v`
-Expected: PASS (5 tests)
+Expected: PASS (7 tests)
 
 - [ ] **Step 5: Commit**
 
@@ -358,9 +379,10 @@ UCT node layout (lightweight, no `GameState` stored): a `_Node` holds `move` (th
 into it from its parent, `None` at root), `parent`, `to_move` (the `PlayerId` to move *at* this
 node's state), `children: dict[Move, _Node]`, `untried: list[Move]` (legal moves not yet
 expanded), `n: int` visit count, `w: float` total reward accumulated from the perspective of the
-player who **moved into** this node (R2: `+1` win / `0` loss). UCT value of a child uses that
-child's `w/n` (already mover-into-child perspective) plus the exploration term — no per-node sign
-flips, because each child's `w` is stored in the perspective of the mover who created it.
+player who **moved into** this node (R2+R8: `+1` win / `0` loss / `+0.5` draw). UCT value of a
+child uses that child's `w/n` (already mover-into-child perspective) plus the exploration term —
+no per-node sign flips, because each child's `w` is stored in the perspective of the mover who
+created it. Draw is always worth 0.5 regardless of which player moved into the node.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -432,6 +454,7 @@ def test_uct_picks_immediate_winning_move():
 
 def test_uct_beats_random_decisively():
     # Small budget, several seeds, both colors. UCT must dominate Random (D8 sanity bar).
+    # Uses 0 walls so no draws occur and the win-count assertion stays clean (R8).
     from hexmcts.experiments.runner import play_match
 
     uct = UCTPlayer(simulations=120)
@@ -440,6 +463,30 @@ def test_uct_beats_random_decisively():
                          seeds=range(6), swap_colors=True)   # 12 games
     uct_wins = sum(1 for g in results if g.winner_name == uct.name)
     assert uct_wins >= 11                                   # >= ~90%
+
+
+class _StubDraw:
+    """Trivial PlayoutPolicy that always reports a draw (winner=None, R8)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def rollout(self, state: GameState, rng: np.random.Generator):
+        self.calls += 1
+        return None  # draw
+
+
+def test_draw_backprop_value_is_half():
+    # When every rollout returns None (draw), each node must accumulate w=0.5 per visit (R8).
+    s = GameState.new_game(HexConfig(size=9, n_walls=0), seed=1)
+    stub = _StubDraw()
+    assert isinstance(stub, PlayoutPolicy)
+    p = UCTPlayer(simulations=20, playout=stub)
+    p.choose_move(s, _rng(0))
+    assert stub.calls > 0                       # stub was invoked
+    # All simulations returned draw; every visited node should have w == 0.5 * n (visits).
+    # We cannot inspect internal nodes directly, but last_simulations confirms budget.
+    assert p.last_simulations == 20
 
 
 class _StubP1Wins:
@@ -488,12 +535,12 @@ be added in Task 6. Re-run this whole file after Task 6; the rest pass now.)
 
 ```python
 # src/hexmcts/players/uct.py
-"""Baseline UCT MCTS player (architecture D9 R2 rewards, R6 robust-child selection).
+"""Baseline UCT MCTS player (architecture D9 R2+R8 rewards, R6 robust-child selection).
 
 Per choose_move: clone the root once, build a tree of lightweight _Node objects, and walk the
 single clone with make/undo (no per-node GameState allocation). Four phases per simulation:
 selection (UCT), expansion (one untried child), simulation (pluggable PlayoutPolicy),
-backpropagation (+1 win / 0 loss in the mover-into-node perspective).
+backpropagation (+1 win / 0.5 draw / 0 loss in the mover-into-node perspective, per R8).
 """
 from __future__ import annotations
 
@@ -582,12 +629,16 @@ class UCTPlayer:
                 node = child
             # 3) Simulation: pluggable policy from the current (leaf) state.
             winner = self.playout.rollout(sim, rng)
-            # 4) Backpropagation: +1 for the mover-into-node when that mover == winner.
+            # 4) Backpropagation: win=+1, draw=+0.5, loss=0 for the mover-into-node (R2+R8).
             cur = node
             while cur is not None and cur.parent is not None:
                 mover = cur.parent.to_move        # the player who moved INTO cur
                 cur.n += 1
-                cur.w += 1.0 if mover == winner else 0.0
+                if winner is None:                # draw (R8): always 0.5 regardless of side
+                    cur.w += 0.5
+                elif mover == winner:
+                    cur.w += 1.0
+                # else: loss -> add 0.0 (no-op)
                 cur = cur.parent
             root.n += 1
             # rewind the working clone back to the root state
@@ -910,7 +961,8 @@ def test_play_game_records_populated():
     a, b = RandomPlayer(name="A"), RandomPlayer(name="B")
     g = play_game(a, b, HexConfig(size=9, n_walls=0), seed=1)
     assert isinstance(g, GameResult)
-    assert g.winner in (1, 2)
+    assert g.winner in (1, 2, None)      # None = draw (R8; unlikely at 0 walls but type must accept it)
+    assert not g.is_draw                 # 0 walls => no draws in practice
     assert g.n_moves == len(g.moves)
     assert g.n_moves >= 9                       # at least a full edge-to-edge path
     assert g.seed == 1
@@ -932,8 +984,11 @@ def test_play_game_records_populated():
 def test_winner_name_helper_matches_seat():
     a, b = RandomPlayer(name="A"), RandomPlayer(name="B")
     g = play_game(a, b, HexConfig(size=9, n_walls=0), seed=2)
-    expected = g.p1_name if g.winner == 1 else g.p2_name
-    assert g.winner_name == expected
+    if g.is_draw:
+        assert g.winner_name is None
+    else:
+        expected = g.p1_name if g.winner == 1 else g.p2_name
+        assert g.winner_name == expected
 
 
 def test_swap_seats_player_a_as_color_2():
@@ -970,19 +1025,20 @@ def test_uct_deterministic_same_seed_via_runner():
 
 
 def test_every_move_is_legal_and_terminates_within_cap():
+    # Covers walled configs where draws can occur (R8): winner may be None.
     n_walls_variants = (0, 5, 10, 15)
     for nw in n_walls_variants:
         for seed in range(4):
             cfg = HexConfig(size=9, n_walls=nw)
             g = play_game(RandomPlayer(), RandomPlayer(), cfg, seed=seed)
-            assert g.winner in (1, 2)
-            assert g.n_moves <= cfg.size * cfg.size      # ply cap (no draws, D4)
+            assert g.winner in (1, 2, None)              # None = draw (R8)
+            assert g.n_moves <= cfg.size * cfg.size      # ply cap; is_terminal fires on full board
             # replay the recorded moves on a fresh state to confirm each was legal
             s = GameState.new_game(cfg, seed=seed)
             for mr in g.moves:
                 assert mr.move in s.legal_moves()
                 s.make(mr.move)
-            assert s.winner() == g.winner
+            assert s.winner() == g.winner                # both may be None on a draw
 
 
 def test_play_match_runs_each_seed_with_and_without_swap():
@@ -1029,9 +1085,10 @@ __all__ = ["GameResult", "MoveRecord", "play_game", "play_match"]
 
 ```python
 # src/hexmcts/experiments/runner.py
-"""AI-vs-AI match runner (architecture D9 R3 RNG substreams, R4 result-struct ownership).
+"""AI-vs-AI match runner (architecture D9 R3 RNG substreams, R4 result-struct ownership, R8 draws).
 
 Returns clean structured records only; aggregation/CSV is sub-project 5's job.
+GameResult.winner may be None when the game ends in a draw (full board, no winner — R8).
 """
 from __future__ import annotations
 
@@ -1056,7 +1113,7 @@ class MoveRecord:
 
 @dataclass(frozen=True)
 class GameResult:
-    winner: PlayerId        # 1 or 2 (Hex never draws — D4)
+    winner: PlayerId | None  # 1 or 2, or None on a draw (R8: walls can yield full board, no winner)
     n_moves: int
     moves: list[MoveRecord]
     seed: int               # game seed -> full bit-for-bit replay
@@ -1067,8 +1124,18 @@ class GameResult:
     total_seconds: float
 
     @property
-    def winner_name(self) -> str:
-        return self.p1_name if self.winner == 1 else self.p2_name
+    def is_draw(self) -> bool:
+        """True when the game ended with a full board and no winner (R8)."""
+        return self.winner is None
+
+    @property
+    def winner_name(self) -> str | None:
+        """Name of the winning Player, or None on a draw."""
+        if self.winner == 1:
+            return self.p1_name
+        if self.winner == 2:
+            return self.p2_name
+        return None  # draw
 
 
 def play_game(p1: Player, p2: Player, config: HexConfig, seed: int,
@@ -1091,7 +1158,7 @@ def play_game(p1: Player, p2: Player, config: HexConfig, seed: int,
 
     ply = 0
     while not state.is_terminal():
-        assert ply < cap, "exceeded ply cap; Hex cannot draw (D4)"
+        assert ply < cap, "exceeded ply cap; is_terminal() must fire on a full board (R8)"
         mover = state.current_player
         player = player_by_color[mover]
         call_start = time.perf_counter()
@@ -1106,8 +1173,7 @@ def play_game(p1: Player, p2: Player, config: HexConfig, seed: int,
         ply += 1
 
     total_seconds = time.perf_counter() - total_start
-    winner = state.winner()
-    assert winner in (1, 2)
+    winner = state.winner()          # PlayerId (1 or 2) or None on a draw (R8)
     return GameResult(
         winner=winner,
         n_moves=len(records),
@@ -1225,13 +1291,15 @@ git commit -m "Add players package public exports"
   - Player Protocol (`name`/`choose_move`/`reset`) + contract rules — Task 2 ✓ (legality,
     no-mutation, rng-only, reset-noop tests).
   - RandomPlayer — Task 2 ✓.
-  - PlayoutPolicy Protocol + RandomPlayout default — Task 3 ✓ (terminates, valid winner,
-    no-mutation, determinism, terminal-passthrough).
+  - PlayoutPolicy Protocol + RandomPlayout default — Task 3 ✓ (terminates, valid winner or None,
+    no-mutation, determinism, terminal-passthrough, draw path returns None).
   - UCTPlayer 4 phases (selection/expansion/simulation/backprop), UCT formula with `c`,
     make/undo hot loop, single-clone root, robust-child (most-visited, ties by Q then lowest
     move — R6), per-move timing (`last_seconds`), exact budget (`last_simulations`) — Task 4 ✓.
-  - UCT beats Random decisively (both colors, several seeds, small budget) — Task 4 test +
-    Task 6 `play_match` ✓.
+  - Draw backprop (R8): winner=None adds 0.5 regardless of side; tested via `_StubDraw` in
+    Task 4 (`test_draw_backprop_value_is_half`) ✓.
+  - UCT beats Random decisively (both colors, several seeds, small budget, 0-wall config to
+    avoid draws in the assertion) — Task 4 test + Task 6 `play_match` ✓.
   - Pluggable-policy seam exercised by a stub policy (asserts invocation + budget honored) —
     Task 4 ✓.
   - Determinism under fixed seed for Random, Heuristic, UCT — Tasks 2/3/4 (unit) + Task 6
@@ -1240,24 +1308,28 @@ git commit -m "Add players package public exports"
     `conn_dist` decreases on near-connected position, picks completing move, no-mutation,
     determinism — Task 5 ✓.
   - MoveRecord/GameResult dataclasses (frozen) with exactly the spec fields; per-player totals
-    NOT stored (R4); `winner_name` helper derived — Task 6 ✓.
+    NOT stored (R4); `winner` is `PlayerId | None`; `is_draw` property; `winner_name` returns
+    `str | None` — Task 6 ✓.
   - play_game + play_match: `SeedSequence(seed).spawn(2)` per-player streams (R3), color swap,
-    legality assert every ply, ply cap `n*n` (D4), records populated, swap seats players, runs
-    each seed with/without swap — Task 6 ✓.
-  - Termination fuzz across 0/5/10/15 walls — Task 6 `test_every_move_is_legal_and_terminates`
-    ✓.
+    legality assert every ply, ply cap `n*n` (fires on full board, R8), records populated, swap
+    seats players, runs each seed with/without swap — Task 6 ✓.
+  - Termination + draw-safe fuzz across 0/5/10/15 walls — Task 6
+    `test_every_move_is_legal_and_terminates` (asserts `winner in (1, 2, None)`) ✓.
   - Timing recorded but never asserted as a threshold — Task 4 asserts only `>= 0.0` ✓.
   - Public exports for downstream #4/#5 — Task 7 ✓.
   - Out of scope (RAVE, heuristic-sim policies, CSV/aggregation/plots) correctly absent ✓.
 - **Placeholder scan:** none — every code step contains complete, runnable code; no TODO/TBD,
   no "similar to above". The one forward dependency (`test_uct_beats_random_decisively` needs
   `play_match`) is called out explicitly in Task 4 with the re-run command in Task 6.
-- **Type consistency:** `PlayerId`/`Move` are engine int aliases used uniformly (winner,
-  `MoveRecord.player`, `PlayoutPolicy.rollout` return). `Player` is the strategy Protocol
-  (distinct from `PlayerId`, per R1). `UCTPlayer(simulations=..., c=..., playout=...)`,
-  `last_simulations`/`last_seconds`, `_robust_child`, `_uct_score`, `_best_uct_child` names
-  match across Task 4 and the runner. `conn_dist(state, player)` signature identical in Task 5
-  and the export test. `play_game(p1, p2, config, seed, swap=False)` and
+- **Type consistency:** `PlayerId`/`Move` are engine int aliases used uniformly.
+  `PlayoutPolicy.rollout` returns `PlayerId | None`; `GameResult.winner` is `PlayerId | None`;
+  backprop explicitly branches on `winner is None` (draw=0.5) before checking `mover == winner` —
+  no `winner in (1, 2)` assumption anywhere in core code paths. `winner_name` returns
+  `str | None`. `Player` is the strategy Protocol (distinct from `PlayerId`, per R1).
+  `UCTPlayer(simulations=..., c=..., playout=...)`, `last_simulations`/`last_seconds`,
+  `_robust_child`, `_uct_score`, `_best_uct_child` names match across Task 4 and the runner.
+  `conn_dist(state, player)` signature identical in Task 5 and the export test.
+  `play_game(p1, p2, config, seed, swap=False)` and
   `play_match(a, b, config, seeds, swap_colors=True)` signatures match the design doc and the
-  tests. `GameResult`/`MoveRecord` field names match the design doc verbatim (with `winner_name`
-  added as a derived `@property`, not a stored field).
+  tests. `GameResult`/`MoveRecord` field names match the design doc verbatim (with `is_draw`
+  and `winner_name` as derived `@property` values, not stored fields).

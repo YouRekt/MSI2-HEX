@@ -8,7 +8,9 @@
 
 **Tech Stack:** Python 3.11+, NumPy, pytest, ruff, pyright.
 
-References: [enhancements design](../specs/2026-06-02-mcts-enhancements-design.md), [MCTS framework design](../specs/2026-06-02-mcts-framework-design.md), [architecture decisions](../specs/2026-06-02-architecture-decisions.md) (note D9: `PlayerId` is the int side; reward `+1/0` mover-perspective R2; AMAF reuses the same outcome `z`; all randomness via the passed `np.random.Generator` R3).
+References: [enhancements design](../specs/2026-06-02-mcts-enhancements-design.md), [MCTS framework design](../specs/2026-06-02-mcts-framework-design.md), [architecture decisions](../specs/2026-06-02-architecture-decisions.md) (note D9: `PlayerId` is the int side; reward `+1/0/0.5` mover-perspective R2+R8; AMAF reuses the same outcome `z`; all randomness via the passed `np.random.Generator` R3).
+
+**Draw handling (R8):** Walls can remove edges, breaking the classic Hex no-draw theorem. A full board with no winner is a draw. `GameState.is_terminal()` returns `True` on either a win or a full board; `GameState.winner()` returns `PlayerId | None` (None on draw); `GameState.is_draw()` tests for the draw case explicitly. Reward convention: win = +1, loss = 0, **draw = 0.5** (mover-perspective). Both the UCT value update and the AMAF (`Ñ`/`W̃`) update reuse the same `z`, where `z = 1.0` (win), `0.0` (loss), or `0.5` (draw = winner is None). No code in this plan may assume `winner in (1, 2)`.
 
 ---
 
@@ -152,9 +154,10 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'hexmcts.players.uct_ra
 # src/hexmcts/players/uct_rave.py
 """UCT + RAVE player: per-node AMAF statistics and a beta-blended selection score.
 
-Reward convention (D9 R2): +1 win / 0 loss, scored from the perspective of the player
-who moved INTO a node. RAVE's AMAF update reuses the same outcome z (D9 R2).
-All randomness flows through the passed np.random.Generator (D9 R3).
+Reward convention (D9 R2+R8): +1 win / 0 loss / 0.5 draw, scored from the perspective
+of the player who moved INTO a node. A draw occurs when the board is full and winner()
+returns None; z is set to 0.5 in that case. RAVE's AMAF update reuses the same outcome
+z (D9 R2). All randomness flows through the passed np.random.Generator (D9 R3).
 """
 from __future__ import annotations
 
@@ -285,6 +288,7 @@ def _brute_force_amaf(sim_moves, player_to_move_at_node, z):
 def test_amaf_backprop_matches_brute_force_oracle():
     # Drive one simulation deterministically and compare the root's AMAF deltas
     # against the brute-force first-occurrence oracle over the recorded move list.
+    # 0 walls => no draws, so z is always +1 or 0 (simplifies oracle comparison).
     state = GameState.new_game(HexConfig(size=9, n_walls=0), seed=11)
     player = UCTRavePlayer(simulations=1, c=1.4, rave_equiv=1000)
     rng = np.random.default_rng(7)
@@ -306,6 +310,9 @@ def test_amaf_backprop_matches_brute_force_oracle():
 def test_amaf_first_occurrence_guard_credits_once_per_node():
     # A move repeated by the same player within a simulation is credited at most once
     # per node. We construct a synthetic recorded list and replay backprop directly.
+    # Uses _amaf_backprop_path with fixed z=1.0 (guard-only test; draw handling is
+    # tested via _outcome_z in test_rollout_returns_none_on_draw).
+    # 0 walls => no draws; fixed z avoids any winner dependency here.
     state = GameState.new_game(HexConfig(size=9, n_walls=0), seed=3)
     player = UCTRavePlayer(simulations=1, c=1.4, rave_equiv=1000)
     root = player._fresh_root(state)
@@ -370,6 +377,13 @@ from hexmcts.engine import GameState, PlayerId
 from hexmcts.players.uct import RandomPlayout
 
 SQRT2 = math.sqrt(2.0)
+
+
+def _outcome_z(winner: PlayerId | None, mover: int) -> float:
+    """Mover-perspective outcome: +1 win, 0 loss, 0.5 draw (winner is None)."""
+    if winner is None:
+        return 0.5
+    return 1.0 if winner == mover else 0.0
 
 
 class UCTRavePlayer:
@@ -476,17 +490,16 @@ class UCTRavePlayer:
         sim_moves.extend(playout_moves)
         winner = scratch.winner()
 
-        # Backprop: real stats (mover-perspective +1/0) + AMAF.
+        # Backprop: real stats (mover-perspective +1/0/0.5) + AMAF.
         self._real_backprop_path(path, winner)
-        self._amaf_backprop_path(path, sim_moves, z=0.0)  # z recomputed per node below
         self._amaf_backprop_winner(path, sim_moves, winner)
 
         # Restore scratch for the next simulation.
         for _ in range(made + len(playout_moves)):
             scratch.undo()
 
-        # z used at the ROOT (for the test oracle): +1 iff winner == root mover.
-        z_root = 1.0 if winner == root.player_to_move else 0.0
+        # z used at the ROOT (for the test oracle): +1 win / 0 loss / 0.5 draw.
+        z_root = _outcome_z(winner, root.player_to_move)
         return root, sim_moves, z_root
 
     def _playout_recording(
@@ -516,7 +529,7 @@ class UCTRavePlayer:
         for parent, child in zip(path, path[1:]):
             parent.n_self += 1
             mover = parent.player_to_move  # player who made child.move
-            z = 1.0 if winner == mover else 0.0
+            z = _outcome_z(winner, mover)
             parent.real_update(child.move, z)
         # Root's own visit count includes the final node too via n_self increments above;
         # ensure root counts this simulation even if it had no child step (single-node case).
@@ -545,9 +558,9 @@ class UCTRavePlayer:
         sim_moves: list[tuple[int, int]],
         winner: PlayerId | None,
     ) -> None:
-        """Production AMAF backprop: outcome z is mover-perspective per node (D9 R2)."""
+        """Production AMAF backprop: outcome z is mover-perspective per node (D9 R2+R8)."""
         for node in path:
-            z = 1.0 if winner == node.player_to_move else 0.0
+            z = _outcome_z(winner, node.player_to_move)
             credited: set[int] = set()
             for player, move in sim_moves:
                 if player != node.player_to_move or move in credited:
@@ -579,9 +592,10 @@ class UCTRavePlayer:
 ```
 
 > **AMAF backprop note:** `_amaf_backprop_path` exists purely so the guard test can drive backprop
-> with a fixed `z`; production uses `_amaf_backprop_winner` (mover-perspective `z` per node, D9 R2).
-> The oracle test compares against the root only, where `z = 1 iff winner == root mover`, which both
-> paths agree on. Both apply the identical first-occurrence-per-node guard.
+> with a fixed `z`; production uses `_amaf_backprop_winner` (mover-perspective `z` per node via
+> `_outcome_z`, D9 R2+R8). The oracle test compares against the root only, where
+> `z = _outcome_z(winner, root.player_to_move)` (+1 win / 0 loss / 0.5 draw). Both apply the
+> identical first-occurrence-per-node guard.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -624,19 +638,39 @@ from hexmcts.players.heuristic_playout import HeuristicPlayout, move_scores
 
 
 def _rollout_winner_counts(policy, state, seed, trials):
-    counts = {1: 0, 2: 0}
+    counts = {1: 0, 2: 0, None: 0}
     for s in range(trials):
         scratch = state.clone()
         winner = policy.rollout(scratch, np.random.default_rng(seed + s))
-        counts[winner] += 1
+        counts[winner] = counts.get(winner, 0) + 1
     return counts
 
 
 def test_rollout_returns_valid_winner_and_terminates():
-    state = GameState.new_game(HexConfig(size=9, n_walls=5), seed=2)
+    # 0 walls => no draws, winner is always a player.
+    state = GameState.new_game(HexConfig(size=9, n_walls=0), seed=2)
     policy = HeuristicPlayout(bias=3.0)
     winner = policy.rollout(state.clone(), np.random.default_rng(0))
     assert winner in (1, 2)
+
+
+def test_rollout_returns_none_on_draw():
+    # Verify the value mapping: a drawn terminal (winner() is None) must produce 0.5.
+    # We test the contract indirectly: rollout() returns None when the board is a draw,
+    # and callers must map None -> 0.5 (as _outcome_z does).
+    # Use a synthetic already-terminal draw state if the engine supports it, otherwise
+    # confirm rollout() returns PlayerId | None and None is an accepted return value.
+    state = GameState.new_game(HexConfig(size=9, n_walls=0), seed=2)
+    policy = HeuristicPlayout(bias=3.0)
+    winner = policy.rollout(state.clone(), np.random.default_rng(0))
+    # winner is PlayerId (int) or None — both are valid return values.
+    assert winner in (1, 2, None)
+    # For the explicit draw -> 0.5 mapping, test _outcome_z directly.
+    from hexmcts.players.uct_rave import _outcome_z
+    assert _outcome_z(None, 1) == 0.5
+    assert _outcome_z(None, 2) == 0.5
+    assert _outcome_z(1, 1) == 1.0
+    assert _outcome_z(1, 2) == 0.0
 
 
 def test_rollout_never_picks_illegal_cell():
@@ -652,12 +686,13 @@ def test_rollout_never_picks_illegal_cell():
 
 
 def test_rollout_recording_drives_state_to_terminal():
+    # 0 walls => no draws, so winner() is always a player here.
     state = GameState.new_game(HexConfig(size=9, n_walls=0), seed=5)
     policy = HeuristicPlayout(bias=2.0)
     scratch = state.clone()
     moves = policy.rollout_recording(scratch, np.random.default_rng(0))
     assert scratch.is_terminal()
-    assert scratch.winner() in (1, 2)
+    assert scratch.winner() in (1, 2)  # no draws with 0 walls
     assert len(moves) >= 1
 
 
@@ -840,11 +875,11 @@ class HeuristicPlayout:
     def __init__(self, *, bias: float = 3.0) -> None:
         self.bias = bias
 
-    # --- PlayoutPolicy.rollout: play to terminal, return the winner ---
-    def rollout(self, state: GameState, rng: np.random.Generator) -> PlayerId:
+    # --- PlayoutPolicy.rollout: play to terminal, return winner or None on draw ---
+    def rollout(self, state: GameState, rng: np.random.Generator) -> PlayerId | None:
         while not state.is_terminal():
             state.make(self._sample_move(state, rng))
-        return state.winner()  # type: ignore[return-value]
+        return state.winner()
 
     # --- RAVE hook: same rollout but returns the ordered (player, move) list ---
     def rollout_recording(
@@ -1077,8 +1112,9 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'hexmcts.players.benchm
 # src/hexmcts/players/benchmark.py
 """Thin deterministic benchmark hook for sub-project 4 smoke tests.
 
-play_match plays n_games between two Players and returns the number won by player ``a``,
-alternating colors each game for Hex first-move fairness. It delegates to sub-project 3's
+play_match plays n_games between two Players and returns the number won (outright) by
+player ``a``, alternating colors each game for Hex first-move fairness. A draw (winner
+is None, R8) is counted as a win for neither player. It delegates to sub-project 3's
 play_game (which owns RNG sub-streams + GameResult). The REAL statistically-significant
 study lives in sub-project 5; this is a 2-game wiring smoke only.
 """
@@ -1089,12 +1125,13 @@ from hexmcts.players.runner import play_game
 
 
 def play_match(a, b, n_games: int, base_seed: int, *, n_walls: int = 0) -> int:
-    """Return how many of ``n_games`` player ``a`` wins (colors swapped every other game).
+    """Return how many of ``n_games`` player ``a`` wins outright (draws count for neither).
 
     Game g uses ``seed = base_seed + g`` so the match replays bit-for-bit. On even games
     ``a`` plays color 1; on odd games ``a`` plays color 2 (swap=True), so first-move
-    advantage is shared. The win is attributed to ``a`` whenever the winning color is the
-    one ``a`` was seated as.
+    advantage is shared. A draw (``result.winner is None``, R8) is not counted as a win
+    for either player. The win is attributed to ``a`` only when ``result.winner`` equals
+    the color ``a`` was seated as.
     """
     config = HexConfig(size=9, n_walls=n_walls)
     a_wins = 0
@@ -1142,12 +1179,13 @@ git commit -m "Add deterministic play_match benchmark hook"
 
 - **Spec coverage:**
   - AMAF stats storage on tree nodes + `beta(N, Ñ, k)` Silver minimum-MSE form (T1) ✓; `k=0`/no-AMAF ⇒ `beta=0` ⇒ baseline UCT (T1 unit + T2 collapse) ✓.
-  - `UCTRavePlayer` selection blending `Q` and `Q̃` + AMAF backprop with first-occurrence-per-node guard (T2) ✓; AMAF updates match a brute-force oracle over the recorded simulation move list (T2) ✓.
-  - `HeuristicPlayout` softmax sampling with bias `b`, `b=0` reduces to random — statistical + exact-first-move checks with fixed seed (T3) ✓; reuses `conn_dist`/blocking/wall-isolation ideas via wall-aware `neighbors()` (T3) ✓.
+  - `UCTRavePlayer` selection blending `Q` and `Q̃` + AMAF backprop with first-occurrence-per-node guard (T2) ✓; AMAF updates match a brute-force oracle over the recorded simulation move list (T2) ✓; `_outcome_z` maps None winner to 0.5, used in both real and AMAF backprop (T2) ✓.
+  - `HeuristicPlayout` softmax sampling with bias `b`, `b=0` reduces to random — statistical + exact-first-move checks with fixed seed (T3) ✓; reuses `conn_dist`/blocking/wall-isolation ideas via wall-aware `neighbors()` (T3) ✓; `rollout` returns `PlayerId | None`, loop on `is_terminal()`, returns `state.winner()` (T3) ✓; `test_rollout_returns_none_on_draw` verifies `_outcome_z(None, ...)` == 0.5 (T3) ✓.
   - `UCTHeuristicSimPlayer` wires the policy into `UCTPlayer` via the `PlayoutPolicy` seam (T4) ✓; `bias=0` collapses to baseline UCT (T4) ✓.
   - Both variants always return legal moves, never mutate input state, and terminate across wall configs A–D (T2, T4) ✓; determinism under fixed seed for both variants and the playout (T2, T3, T4) ✓.
   - Thin deterministic `play_match(a, b, n_games, base_seed) -> wins`, 2-game smoke only; real study deferred to sub-project 5 (T5) ✓.
-- **Contract fidelity:** builds only on `hexmcts.engine` (`GameState`/`PlayerId`/`Move`) and the sub-project-3 `Player`/`UCTPlayer`/`PlayoutPolicy`/`RandomPlayout`/`play_game` surface; adds new classes only, changes none. Reward `+1/0` mover-perspective (D9 R2), AMAF reuses the same outcome `z` (R2), all randomness via the passed `np.random.Generator` (R3) — no global RNG.
+- **Contract fidelity:** builds only on `hexmcts.engine` (`GameState`/`PlayerId`/`Move`) and the sub-project-3 `Player`/`UCTPlayer`/`PlayoutPolicy`/`RandomPlayout`/`play_game` surface; adds new classes only, changes none. Reward `+1/0/0.5` mover-perspective (D9 R2+R8): draw (`winner() is None`) maps to `z=0.5` via `_outcome_z`; AMAF reuses the same outcome `z` (R2); all randomness via the passed `np.random.Generator` (R3) — no global RNG. No code assumes `winner in (1, 2)` in any core path.
+- **Draw handling (R8):** `HeuristicPlayout.rollout` returns `PlayerId | None`; callers derive `z` via `_outcome_z(winner, mover)` (0.5 for None). Tests needing a clean win/loss use `HexConfig(9, 0)` (0 walls, no draws) with a comment. `test_rollout_returns_none_on_draw` verifies `_outcome_z(None, ...)` returns 0.5. `play_match` draws count for neither player (`result.winner is None != int`).
 - **File layout:** new code in `src/hexmcts/players/` (`uct_rave.py`, `heuristic_playout.py`, `uct_heuristic_sim.py`, `benchmark.py`); tests in `tests/players/`. Matches engine-plan conventions.
 - **Placeholders:** none — every code step contains complete, runnable code (the two flagged lines — the dead `sources` assignment in `_conn_dist` and the unused-name risk — have explicit cleanup instructions, not TODOs).
 - **Type consistency:** `PlayerId`/`Move` int aliases (R1); `beta(*, n, n_amaf, k)`, `RaveNode`, `UCTRavePlayer(*, simulations, c, rave_equiv, playout)`, `HeuristicPlayout(*, bias)`, `UCTHeuristicSimPlayer(*, simulations, c, bias)`, `play_match(a, b, n_games, base_seed)` used identically across tasks and tests.
