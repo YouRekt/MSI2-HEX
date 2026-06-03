@@ -6,7 +6,7 @@ import numpy as np
 from hexmcts.engine import GameState, HexConfig
 from hexmcts.players.base import Player, RandomPlayer
 from hexmcts.players.playout import PlayoutPolicy
-from hexmcts.players.uct import SQRT2, UCTPlayer
+from hexmcts.players.uct import SQRT2, UCTPlayer, _Node
 
 
 def _rng(seed=0):
@@ -111,6 +111,22 @@ def test_pluggable_policy_seam_is_invoked_and_steers_backprop():
     assert mv in s.legal_moves()
     assert stub.calls > 0
     assert p.last_simulations == 40
+
+
+def test_proved_node_scores_win_inf_loss_neginf_draw_half():
+    # White-box: the MCTS-Solver scoring of terminal (proved) children. Parent's mover is P1.
+    p = UCTPlayer(simulations=1)
+    parent = _Node(move=None, parent=None, to_move=1, untried=[])
+    parent.n = 5
+
+    def child_with(proved):
+        ch = _Node(move=0, parent=parent, to_move=2, untried=[])
+        ch.proved = proved
+        return ch
+
+    assert p._uct_score(child_with(1), parent.n) == math.inf      # P1 (mover) wins -> +inf
+    assert p._uct_score(child_with(2), parent.n) == -math.inf     # opponent wins -> -inf
+    assert p._uct_score(child_with(None), parent.n) == 0.5        # draw -> 0.5 (R8)
 
 
 def test_reset_drops_retained_state():

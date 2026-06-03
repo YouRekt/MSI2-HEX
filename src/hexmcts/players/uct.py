@@ -60,6 +60,10 @@ class UCTPlayer:
 
     def _uct_score(self, child: _Node, parent_n: int) -> float:
         if child.proved is not _UNSET:
+            if child.proved is None:
+                # Proved draw: worth exactly 0.5 (R8), competes on its merits — a forced draw
+                # must still be preferred over a proven loss (it would be, vs -inf).
+                return 0.5
             # Proved win for the parent (parent's to_move player wins via this child).
             if child.proved == child.parent.to_move:  # type: ignore[union-attr]
                 return math.inf
