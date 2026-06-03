@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 
 import pygame
+from pygame import gfxdraw
 
 from hexmcts.engine import GameState
 
@@ -16,10 +17,15 @@ from . import theme
 from .layout import Layout
 from .widgets import Button, SegmentedControl, StarRating, TextField
 
+SQRT3 = math.sqrt(3.0)
+# Cells are drawn slightly smaller than their pitch so the dark background shows through
+# as thin separators between hexes; walls are drawn in those gaps.
+CELL_SCALE = 0.90
 
-def hex_polygon(layout: Layout, move: int) -> list[tuple[float, float]]:
+
+def hex_polygon(layout: Layout, move: int, scale: float = 1.0) -> list[tuple[float, float]]:
     cx, cy = layout.cell_to_pixel(move)
-    s = layout.size
+    s = layout.size * scale
     pts: list[tuple[float, float]] = []
     for k in range(6):
         ang = math.radians(60 * k + 30)   # pointy-top: first vertex at 30 deg
@@ -27,61 +33,70 @@ def hex_polygon(layout: Layout, move: int) -> list[tuple[float, float]]:
     return pts
 
 
+def _ipts(layout: Layout, move: int, scale: float) -> list[tuple[int, int]]:
+    return [(int(round(x)), int(round(y))) for x, y in hex_polygon(layout, move, scale)]
+
+
+def _fill_hex(surf: pygame.Surface, points: list[tuple[int, int]], color) -> None:
+    # Antialiased filled hexagon: gfxdraw smooths the edges (plain polygon is jagged).
+    gfxdraw.filled_polygon(surf, points, color)
+    gfxdraw.aapolygon(surf, points, color)
+
+
 def draw_board(surf: pygame.Surface, layout: Layout, state: GameState) -> None:
     surf.fill(theme.BG)
     for move in range(state.n * state.n):
-        r, c = divmod(move, state.n)
-        fill = theme.CELL_FILL if (r + c) % 2 == 0 else theme.CELL_FILL_ALT
-        poly = hex_polygon(layout, move)
-        pygame.draw.polygon(surf, fill, poly)
-        pygame.draw.polygon(surf, theme.HEX_BORDER, poly, theme.HEX_BORDER_W)
-    _draw_goal_borders(surf, layout, state.n)
+        _fill_hex(surf, _ipts(layout, move, CELL_SCALE), theme.CELL_FILL)
+    _draw_outer_border(surf, layout, state.n)
 
 
-def _draw_goal_borders(surf: pygame.Surface, layout: Layout, n: int) -> None:
-    # Tint board edges with the owning player's color (P1 top/bottom, P2 left/right).
-    for c in range(n):
-        _outline_cell(surf, layout, 0 * n + c, theme.P1_COLOR)
-        _outline_cell(surf, layout, (n - 1) * n + c, theme.P1_COLOR)
-    for r in range(n):
-        _outline_cell(surf, layout, r * n + 0, theme.P2_COLOR)
-        _outline_cell(surf, layout, r * n + (n - 1), theme.P2_COLOR)
+def _neighbor_rc(layout: Layout, center, va, vb) -> tuple[int, int]:
+    # Reflect the cell centre across an edge midpoint to land on the adjacent cell's
+    # centre, then invert the axial->pixel formula to recover its (row, col).
+    mx, my = (va[0] + vb[0]) / 2.0, (va[1] + vb[1]) / 2.0
+    ncx, ncy = 2.0 * mx - center[0], 2.0 * my - center[1]
+    ox, oy = layout.origin
+    s = layout.size
+    r = (ncy - oy) / (1.5 * s)
+    c = (ncx - ox) / (s * SQRT3) - r / 2.0
+    return round(r), round(c)
 
 
-def _outline_cell(surf: pygame.Surface, layout: Layout, move: int, color) -> None:
-    pygame.draw.polygon(surf, color, hex_polygon(layout, move), theme.GOAL_BORDER_W)
+def _draw_outer_border(surf: pygame.Surface, layout: Layout, n: int) -> None:
+    # Trace only the board's outer perimeter: for each cell edge whose neighbour is
+    # off-board, draw it in the owning player's colour. A column neighbour out of range
+    # is a P2 (left/right) edge; otherwise a row neighbour out of range is P1 (top/bottom).
+    w = theme.GOAL_BORDER_W
+    for move in range(n * n):
+        center = layout.cell_to_pixel(move)
+        pts = hex_polygon(layout, move, 1.0)
+        for k in range(6):
+            va, vb = pts[k], pts[(k + 1) % 6]
+            rr, cc = _neighbor_rc(layout, center, va, vb)
+            if 0 <= rr < n and 0 <= cc < n:
+                continue  # interior shared edge
+            color = theme.P2_COLOR if (cc < 0 or cc >= n) else theme.P1_COLOR
+            a_i, b_i = (int(va[0]), int(va[1])), (int(vb[0]), int(vb[1]))
+            pygame.draw.line(surf, color, a_i, b_i, w)
+            # round the joints so the zigzag reads as one continuous border
+            pygame.draw.circle(surf, color, a_i, w // 2)
+            pygame.draw.circle(surf, color, b_i, w // 2)
 
 
 def draw_walls(surf: pygame.Surface, layout: Layout, state: GameState) -> None:
+    # Walls sit in the gap on the shared edge between two hex fields.
     for a, b in state.walls.blocked:
         p1, p2 = layout.wall_segment(a, b)
         pygame.draw.line(surf, theme.WALL, p1, p2, theme.WALL_W)
 
 
 def draw_stones(surf: pygame.Surface, layout: Layout, state: GameState) -> None:
-    radius = int(layout.size * theme.STONE_INSET)
+    # A placed field is just its hex filled flat with the player's colour (no glow).
     for move in range(state.n * state.n):
         owner = int(state.board[move])
         if owner == 0:
             continue
-        cx, cy = layout.cell_to_pixel(move)
-        _draw_glow_stone(surf, int(cx), int(cy), radius, owner)
-
-
-def _draw_glow_stone(surf: pygame.Surface, cx: int, cy: int, radius: int, owner: int) -> None:
-    glow = theme.P1_GLOW if owner == 1 else theme.P2_GLOW
-    # Concentric haloes of decreasing alpha on a transparent temp surface.
-    halo_r = max(radius * 2, radius + 6)
-    halo = pygame.Surface((halo_r * 2, halo_r * 2), pygame.SRCALPHA)
-    for mult, alpha in ((2.0, 40), (1.5, 70), (1.15, 110)):
-        rr = max(1, int(radius * mult))
-        pygame.draw.circle(halo, (*glow, alpha), (halo_r, halo_r), rr)
-    surf.blit(halo, (cx - halo_r, cy - halo_r))
-    # Solid core + small specular highlight dot.
-    pygame.draw.circle(surf, theme.player_color(owner), (cx, cy), radius)
-    spec_r = max(1, radius // 4)
-    spec = max(1, radius // 3)
-    pygame.draw.circle(surf, (255, 255, 255), (cx - spec, cy - spec), spec_r)
+        _fill_hex(surf, _ipts(layout, move, CELL_SCALE), theme.player_color(owner))
 
 
 def draw_hover_highlight(
@@ -91,7 +106,8 @@ def draw_hover_highlight(
         return
     if hover_move not in state.legal_moves():
         return
-    pygame.draw.polygon(surf, theme.HIGHLIGHT, hex_polygon(layout, hover_move), theme.HIGHLIGHT_W)
+    pts = hex_polygon(layout, hover_move, CELL_SCALE)
+    pygame.draw.polygon(surf, theme.HIGHLIGHT, pts, theme.HIGHLIGHT_W)
 
 
 def draw_hud(
@@ -176,7 +192,8 @@ def draw_winning_chain(
     if not chain:
         return
     for move in chain:
-        pygame.draw.polygon(surf, theme.WIN_CHAIN, hex_polygon(layout, move), theme.HIGHLIGHT_W)
+        pts = hex_polygon(layout, move, CELL_SCALE)
+        pygame.draw.polygon(surf, theme.WIN_CHAIN, pts, theme.HIGHLIGHT_W)
 
 
 def _draw_button(surf: pygame.Surface, font: pygame.font.Font, btn: Button) -> None:

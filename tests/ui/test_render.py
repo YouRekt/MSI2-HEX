@@ -25,6 +25,37 @@ def test_full_frame_render_runs_with_walls():
     render.draw_stones(surf, lay, s)
 
 
+def test_neighbor_rc_flags_off_board_edges_at_corner():
+    # The (0,0) cell must have an edge whose neighbour is off the top (row<0 -> P1)
+    # and an edge whose neighbour is off the left (col<0 -> P2). The outer-border
+    # colouring keys on exactly this.
+    s = GameState.new_game(HexConfig(size=9, n_walls=0), seed=1)
+    lay = Layout(n=s.n)
+    n = s.n
+    center = lay.cell_to_pixel(0)
+    pts = render.hex_polygon(lay, 0, 1.0)
+    row_out = col_out = False
+    for k in range(6):
+        rr, cc = render._neighbor_rc(lay, center, pts[k], pts[(k + 1) % 6])
+        if rr < 0 and 0 <= cc < n:
+            row_out = True
+        if cc < 0 and 0 <= rr < n:
+            col_out = True
+    assert row_out and col_out
+
+
+def test_interior_cell_has_all_neighbors_on_board():
+    s = GameState.new_game(HexConfig(size=9, n_walls=0), seed=1)
+    lay = Layout(n=s.n)
+    n = s.n
+    move = 4 * n + 4  # centre cell
+    center = lay.cell_to_pixel(move)
+    pts = render.hex_polygon(lay, move, 1.0)
+    for k in range(6):
+        rr, cc = render._neighbor_rc(lay, center, pts[k], pts[(k + 1) % 6])
+        assert 0 <= rr < n and 0 <= cc < n
+
+
 def test_result_overlay_draw_banner_no_exception():
     # winner() == None is the draw case (R8): banner says "Draw", no chain highlight.
     s = GameState.new_game(HexConfig(size=9, n_walls=0), seed=1)
