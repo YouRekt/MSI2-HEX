@@ -35,8 +35,9 @@ class GameState:
     def legal_moves(self) -> list[Move]:        # all empty cells
     def apply(self, move: Move) -> "GameState":  # returns new state (functional)
     def clone(self) -> "GameState":              # fast copy for search
-    def is_terminal(self) -> bool:
-    def winner(self) -> Player | None:           # None until terminal
+    def is_terminal(self) -> bool:               # a win OR a full board
+    def winner(self) -> PlayerId | None:         # None while undecided OR on a draw
+    def is_draw(self) -> bool:                   # full board, no winner (walls only)
     def neighbors(self, cell: Move) -> Iterator[Move]:  # wall-aware adjacency
 ```
 
@@ -86,8 +87,13 @@ The solvability BFS/DFS runs on the **empty** board (occupancy doesn't matter fo
 - Border cells have fewer neighbors; corner handling correct for both axes.
 - A wall **actually severs** connectivity: two cells adjacent only via a blocked edge are
   not connected.
-- **No draws**: a fully-filled legal board always has exactly one winner (Hex theorem);
-  asserted by a fuzz test that fills random boards.
+- **Draws (walls only)**: a fully-filled *wall-free* board always has exactly one winner
+  (Hex theorem). With walls (removed edges) the theorem no longer holds — a full board may
+  leave both players unconnected, i.e. a **draw**. The engine therefore treats a full board
+  as terminal (`is_terminal()` true, `winner()` None, `is_draw()` true). This is essential:
+  otherwise an MCTS rollout would hang on an empty `legal_moves()`. Verified by a fuzz test
+  (0 walls ⇒ always a winner; 10 walls ⇒ full board always terminal, draws do occur). See
+  architecture R8.
 - **Determinism**: same seed ⇒ identical walls and identical legal-move ordering.
 - Solvability guarantee: `new_game` never returns a board where a player is pre-cut.
 - `apply` does not mutate the receiver; `make`+`undo` returns to the exact prior state

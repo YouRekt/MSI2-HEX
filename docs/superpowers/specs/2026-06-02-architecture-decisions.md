@@ -152,6 +152,16 @@ and override any looser wording in the individual docs.
 - **R6 — Experiment defaults.** `games_per_config = 40` (≥ spec's 20 min, even for swap
   balance); H3/H4 use plain **UCT** as the reference MCTS family; final MCTS move = **robust
   child** (most-visited). All three are [PRODUCT] tunables the PM may change without redesign.
+- **R8 — Draws are possible with walls. [PRODUCT — affects MCTS reward + all hypotheses]**
+  Walls remove edges, so the classic Hex no-draw theorem does NOT hold: a full board can end
+  with neither player connected (empirically ~12% of full random fills at 10 walls). The
+  engine models this — a full board is terminal, `winner()` is None, `is_draw()` is true.
+  **Open decision for the PM:** how a draw scores. This was not anticipated in the spec
+  (which only stated "no draws" for *classic* Hex) and it touches:
+  (a) MCTS backprop reward (R2 is win=+1/loss=0 — a draw needs a value, default **0.5**);
+  (b) the win-% hypotheses H1–H4 (default: count a draw as **half a win** for each side, and
+  additionally report a draw-rate column). Defaults are applied unless the PM chooses
+  otherwise; draws are rare at low wall counts and most common at config D (15 walls).
 - **R7 — Color-swap shares one seed.** `game_seed` is derived from `run_seed` + config +
   `game_index` **only** — **not** `swap`. The two color-swapped games of a logical
   `(config, game_index)` therefore face the **identical wall layout**, which is what isolates
