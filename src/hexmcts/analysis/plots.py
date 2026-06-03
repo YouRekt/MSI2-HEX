@@ -5,7 +5,8 @@ headless in CI. Thresholds come straight from the design doc:
   H1: UCT win_rate_A >= 0.60 vs heuristic.
   H2: RAVE win_rate_A >= 0.55 vs UCT at 500 sims.
   H3: sims 500->2000 raises win-rate by >= 0.10 AND >= 2x avg move time.
-  H4: walls 5->15 shift win-rate by >= 0.10 AND shorten game by >= 10%.
+  H4: walls 5->15 shorten avg game length by >= 10% (verdict); effectiveness change
+      reported via draw-rate -- the uct_walls mirror match has no meaningful win-rate (R9).
 
 Draw handling (R8): win_rate_A = mean(a_score); draws contribute 0.5 to the rate rather than
 being omitted or counted as losses. draw_rate (mean(is_draw) per config) is shown in the plot
@@ -127,39 +128,39 @@ def plot_h3(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, Hyp
 
 
 def plot_h4(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, HypothesisResult]:
+    # H4 framing (PM decision 2026-06-03, see architecture decisions R9): "skuteczność" in the
+    # spec is broader than win-%, and the uct_walls pairing is a mirror match (UCT vs UCT) whose
+    # win-rate is ~0.5 at every wall count by construction -- it cannot show a wall effect. So the
+    # verdict hinges on the spec's concrete, measurable clause: average game length shortens by
+    # >= 10% from 5 (B) to 15 (D) walls. The algorithms' "effectiveness" change is reported
+    # descriptively via the draw-rate (a behavioural effect of walls), not a mirror-match win-rate.
     rows = agg[agg["pairing_id"] == "uct_walls"].sort_values("wall_set")
     b = _one(rows, pairing_id="uct_walls", wall_set="B")
     d = _one(rows, pairing_id="uct_walls", wall_set="D")
-    win_delta = abs(float(d["win_rate_A"]) - float(b["win_rate_A"]))
     move_drop = (
         (float(b["mean_move_count"]) - float(d["mean_move_count"])) / float(b["mean_move_count"])
         if b["mean_move_count"] > 0
         else 0.0
     )
-    win_thresh, drop_thresh = 0.10, 0.10
-    passed = win_delta >= win_thresh and move_drop >= drop_thresh
-    # Note: win_rate_A = mean(a_score); draws count 0.5. draw_rate at D is reported in detail
-    # because ~15-wall games have the highest draw probability (~12% at full fill).
-    draw_rate_d = float(d["draw_rate"])
+    drop_thresh = 0.10
+    passed = move_drop >= drop_thresh
+    draw_rate_b, draw_rate_d = float(b["draw_rate"]), float(d["draw_rate"])
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-    axes[0].plot(rows["wall_set"], rows["win_rate_A"], marker="o", color="teal")
-    axes[0].set_title(
-        f"win rate across walls (|B->D delta| {win_delta:.2f}, need >= {win_thresh})\n"
-        f"draw_rate at D={draw_rate_d:.2%} (draws count as 0.5)"
-    )
-    axes[0].set_ylim(0, 1)
+    axes[0].bar(rows["wall_set"], rows["mean_move_count"], color="brown")
+    axes[0].set_title(f"mean game length (B->D drop {move_drop:.0%}, need >= {drop_thresh:.0%})")
     axes[0].set_xlabel("wall set")
-    axes[1].bar(rows["wall_set"], rows["mean_move_count"], color="brown")
-    axes[1].set_title(f"mean move count (B->D drop {move_drop:.0%}, need >= {drop_thresh:.0%})")
+    axes[1].plot(rows["wall_set"], rows["draw_rate"], marker="o", color="teal")
+    axes[1].set_title(f"draw rate across walls (B={draw_rate_b:.0%} -> D={draw_rate_d:.0%})")
+    axes[1].set_ylim(0, 1)
     axes[1].set_xlabel("wall set")
-    fig.suptitle("H4: walls 5 -> 15")
+    fig.suptitle("H4: walls 5 -> 15 (effectiveness via length + draws, not mirror win-rate)")
     path = _save(fig, outdir, "h4_walls.png")
     return path, HypothesisResult(
-        "H4", win_delta, win_thresh, passed,
-        f"|win-rate B->D delta| = {win_delta:.3f} (>= {win_thresh}); "
-        f"move-count drop = {move_drop:.1%} (>= {drop_thresh:.0%}); "
-        f"draw_rate at D = {draw_rate_d:.2%}",
+        "H4", move_drop, drop_thresh, passed,
+        f"game-length drop B->D = {move_drop:.1%} (>= {drop_thresh:.0%}); "
+        f"draw_rate B={draw_rate_b:.2%} -> D={draw_rate_d:.2%} "
+        f"(effectiveness reported via length + draws; mirror-match excluded)",
     )
 
 
