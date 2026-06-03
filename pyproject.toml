@@ -10,7 +10,7 @@ dependencies = ["numpy>=1.26"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.4"]
-ui = ["pygame>=2.5"]
+ui = ["pygame-ce>=2.5"]  # pygame-ce ships wheels for newer Python (incl. 3.14); imports as `pygame`
 analysis = ["pandas>=2.2", "matplotlib>=3.8", "seaborn>=0.13"]
 
 [tool.hatch.build.targets.wheel]
