@@ -19,6 +19,7 @@ CLAUDE.md
 results/
 *.csv
 !docs/superpowers/**/*.csv
+!tests/**/*.csv
 
 # OS / editor
 .DS_Store
