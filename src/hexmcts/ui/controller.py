@@ -15,10 +15,18 @@ from enum import Enum, auto
 import numpy as np
 
 from hexmcts.engine import GameState, HexConfig, Move
+from hexmcts.experiments.players_factory import make_player
 
 from .layout import Layout
 from .player_protocol import Player
 from .session import WALL_CONFIGS
+
+DIFFICULTY_SIMS = {"easy": 100, "medium": 500, "hard": 2000}
+
+
+def build_ui_player(ai_variant: str, difficulty: str) -> Player:
+    """Build a real AI opponent for the given variant key and difficulty level."""
+    return make_player(ai_variant, DIFFICULTY_SIMS[difficulty])
 
 
 class Screen(Enum):
@@ -33,7 +41,9 @@ class MenuForm:
     seed: int
     wall_config: str          # "A" | "B" | "C" | "D"
     human_player: int         # 1 or 2
-    player: Player            # the AI opponent (sub-project #3)
+    player: Player | None = None     # the AI opponent (built from variant if None)
+    ai_variant: str = "uct"
+    difficulty: str = "medium"
 
 
 @dataclass(frozen=True)
@@ -69,6 +79,8 @@ class GameController:
     # --- Menu -> Play ---
     def start_game(self, form: MenuForm) -> None:
         n_walls = WALL_CONFIGS[form.wall_config]
+        if form.player is None:
+            form.player = build_ui_player(form.ai_variant, form.difficulty)
         self.form = form
         self.human_player = form.human_player
         self.state = GameState.new_game(HexConfig(size=9, n_walls=n_walls), seed=form.seed)

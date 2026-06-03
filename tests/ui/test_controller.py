@@ -130,3 +130,34 @@ def test_rng_is_seeded_and_reproducible():
     c1 = _start_human_p1(ScriptedPlayer([]), seed=42)
     c2 = _start_human_p1(ScriptedPlayer([]), seed=42)
     assert c1.rng.integers(0, 10_000) == c2.rng.integers(0, 10_000)
+
+
+def test_difficulty_sims_mapping():
+    from hexmcts.ui.controller import DIFFICULTY_SIMS
+    assert DIFFICULTY_SIMS == {"easy": 100, "medium": 500, "hard": 2000}
+
+
+def test_build_ui_player_types_and_sims():
+    from hexmcts.players import (
+        HeuristicPlayer,
+        UCTHeuristicSimPlayer,
+        UCTPlayer,
+        UCTRavePlayer,
+    )
+    from hexmcts.ui.controller import build_ui_player
+    p = build_ui_player("uct", "hard")
+    assert isinstance(p, UCTPlayer) and p.simulations == 2000
+    r = build_ui_player("rave", "medium")
+    assert isinstance(r, UCTRavePlayer) and r.simulations == 500
+    h = build_ui_player("uct_heur", "easy")
+    assert isinstance(h, UCTHeuristicSimPlayer) and "100" in h.name
+    assert isinstance(build_ui_player("heuristic", "hard"), HeuristicPlayer)
+
+
+def test_start_game_builds_player_from_variant_when_none():
+    from hexmcts.players import UCTRavePlayer
+    from hexmcts.ui.controller import GameController, MenuForm
+    c = GameController()
+    c.start_game(MenuForm(tester_id="t", seed=1, wall_config="A", human_player=1,
+                          ai_variant="rave", difficulty="medium"))
+    assert isinstance(c.form.player, UCTRavePlayer)
