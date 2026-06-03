@@ -14,6 +14,7 @@ from hexmcts.engine import GameState
 
 from . import theme
 from .layout import Layout
+from .widgets import Button, SegmentedControl, StarRating, TextField
 
 
 def hex_polygon(layout: Layout, move: int) -> list[tuple[float, float]]:
@@ -29,8 +30,10 @@ def hex_polygon(layout: Layout, move: int) -> list[tuple[float, float]]:
 def draw_board(surf: pygame.Surface, layout: Layout, state: GameState) -> None:
     surf.fill(theme.BG)
     for move in range(state.n * state.n):
+        r, c = divmod(move, state.n)
+        fill = theme.CELL_FILL if (r + c) % 2 == 0 else theme.CELL_FILL_ALT
         poly = hex_polygon(layout, move)
-        pygame.draw.polygon(surf, theme.CELL_FILL, poly)
+        pygame.draw.polygon(surf, fill, poly)
         pygame.draw.polygon(surf, theme.HEX_BORDER, poly, theme.HEX_BORDER_W)
     _draw_goal_borders(surf, layout, state.n)
 
@@ -62,7 +65,23 @@ def draw_stones(surf: pygame.Surface, layout: Layout, state: GameState) -> None:
         if owner == 0:
             continue
         cx, cy = layout.cell_to_pixel(move)
-        pygame.draw.circle(surf, theme.player_color(owner), (int(cx), int(cy)), radius)
+        _draw_glow_stone(surf, int(cx), int(cy), radius, owner)
+
+
+def _draw_glow_stone(surf: pygame.Surface, cx: int, cy: int, radius: int, owner: int) -> None:
+    glow = theme.P1_GLOW if owner == 1 else theme.P2_GLOW
+    # Concentric haloes of decreasing alpha on a transparent temp surface.
+    halo_r = max(radius * 2, radius + 6)
+    halo = pygame.Surface((halo_r * 2, halo_r * 2), pygame.SRCALPHA)
+    for mult, alpha in ((2.0, 40), (1.5, 70), (1.15, 110)):
+        rr = max(1, int(radius * mult))
+        pygame.draw.circle(halo, (*glow, alpha), (halo_r, halo_r), rr)
+    surf.blit(halo, (cx - halo_r, cy - halo_r))
+    # Solid core + small specular highlight dot.
+    pygame.draw.circle(surf, theme.player_color(owner), (cx, cy), radius)
+    spec_r = max(1, radius // 4)
+    spec = max(1, radius // 3)
+    pygame.draw.circle(surf, (255, 255, 255), (cx - spec, cy - spec), spec_r)
 
 
 def draw_hover_highlight(
@@ -116,3 +135,106 @@ def draw_result_overlay(
     else:
         msg = f"Player {winner} wins"
     surf.blit(font.render(msg, True, (255, 255, 255)), (theme.WINDOW_W // 2 - 90, 40))
+
+
+def draw_hud_bar(
+    surf: pygame.Surface,
+    font: pygame.font.Font,
+    state: GameState,
+    n_moves: int,
+    elapsed_s: float,
+    ai_pending: bool,
+    spinner_phase: float,
+) -> None:
+    bar_h = 48
+    pygame.draw.rect(surf, theme.PANEL, pygame.Rect(0, 0, theme.WINDOW_W, bar_h))
+    cy = bar_h // 2
+    surf.blit(font.render("Hex MCTS", True, theme.TEXT), (16, cy - 10))
+
+    # Current-player colour swatch + label.
+    swatch_x = 150
+    pygame.draw.circle(surf, theme.player_color(state.current_player), (swatch_x + 8, cy), 8)
+    surf.blit(
+        font.render(f"Player {state.current_player}", True, theme.TEXT),
+        (swatch_x + 22, cy - 10),
+    )
+
+    surf.blit(font.render(f"Moves: {n_moves}", True, theme.TEXT), (320, cy - 10))
+
+    total = int(elapsed_s)
+    timer = f"{total // 60:02d}:{total % 60:02d}"
+    surf.blit(font.render(timer, True, theme.TEXT), (440, cy - 10))
+
+    if ai_pending:
+        dots = "." * (1 + int(spinner_phase) % 3)
+        surf.blit(font.render(f"AI thinking{dots}", True, theme.TEXT), (560, cy - 10))
+
+
+def draw_winning_chain(
+    surf: pygame.Surface, layout: Layout, state: GameState, chain: list[int]
+) -> None:
+    if not chain:
+        return
+    for move in chain:
+        pygame.draw.polygon(surf, theme.WIN_CHAIN, hex_polygon(layout, move), theme.HIGHLIGHT_W)
+
+
+def _draw_button(surf: pygame.Surface, font: pygame.font.Font, btn: Button) -> None:
+    x, y, w, h = btn.rect
+    rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(surf, theme.PANEL, rect, border_radius=theme.BTN_RADIUS)
+    label = font.render(btn.label, True, theme.TEXT)
+    surf.blit(label, label.get_rect(center=rect.center))
+
+
+def draw_menu(surf: pygame.Surface, font: pygame.font.Font, widgets: dict) -> None:
+    surf.fill(theme.BG)
+    for widget in widgets.values():
+        if isinstance(widget, Button):
+            _draw_button(surf, font, widget)
+        elif isinstance(widget, SegmentedControl):
+            x, y, w, h = widget.rect
+            n = len(widget.options)
+            seg_w = w / n
+            for i, opt in enumerate(widget.options):
+                box = pygame.Rect(int(x + i * seg_w), y, int(seg_w), h)
+                fill = theme.ACCENT if i == widget.index else theme.PANEL
+                pygame.draw.rect(surf, fill, box)
+                txt = font.render(opt, True, theme.TEXT)
+                surf.blit(txt, txt.get_rect(center=box.center))
+        elif isinstance(widget, TextField):
+            x, y, w, h = widget.rect
+            rect = pygame.Rect(x, y, w, h)
+            pygame.draw.rect(surf, theme.PANEL, rect)
+            txt = font.render(widget.text, True, theme.TEXT)
+            surf.blit(txt, (x + 6, y + (h - txt.get_height()) // 2))
+        elif isinstance(widget, StarRating):
+            _draw_stars(surf, font, widget.rect[0], widget.rect[1], widget.value)
+
+
+def _draw_stars(surf: pygame.Surface, font: pygame.font.Font, x: int, y: int, rating: int) -> None:
+    for i in range(5):
+        color = theme.HIGHLIGHT if i < rating else theme.TEXT_DIM
+        glyph = "★" if i < rating else "☆"
+        surf.blit(font.render(glyph, True, color), (x + i * 28, y))
+
+
+def draw_result(
+    surf: pygame.Surface,
+    font: pygame.font.Font,
+    state: GameState,
+    rating: int,
+    buttons: list[Button],
+) -> None:
+    overlay = pygame.Surface((theme.WINDOW_W, theme.WINDOW_H), pygame.SRCALPHA)
+    overlay.fill(theme.DIM_OVERLAY)
+    surf.blit(overlay, (0, 0))
+
+    winner = state.winner()
+    msg = "Draw" if winner is None else f"Player {winner} wins"
+    surf.blit(font.render(msg, True, (255, 255, 255)), (theme.WINDOW_W // 2 - 90, 120))
+
+    _draw_stars(surf, font, theme.WINDOW_W // 2 - 70, 200, rating)
+
+    for btn in buttons:
+        _draw_button(surf, font, btn)
