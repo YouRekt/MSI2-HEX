@@ -89,9 +89,12 @@ def build_matrix(games_per_config: int = DEFAULT_GAMES_PER_CONFIG) -> list[Exper
     # H2: RAVE vs UCT, both at 500 sims, wall set A (open board isolates the algorithm delta).
     configs.append(_config("rave_vs_uct", "A", SIMS_STANDARD, SIMS_STANDARD, games_per_config))
 
-    # H3: UCT self-pairing, wall set A, at 500 vs 2000 sims (budget is the only variable).
+    # H3: UCT self-pairing, wall set A. Budget is the ONLY variable, so the opponent is
+    # held at 500 sims in both arms and only player A's budget changes: 500 (baseline,
+    # win_rate_A ~= 0.5) vs 2000 (treatment). A symmetric 2000-vs-2000 arm would be ~0.5
+    # by construction and could never reveal a budget effect.
     configs.append(_config("uct_budget", "A", SIMS_STANDARD, SIMS_STANDARD, games_per_config))
-    configs.append(_config("uct_budget", "A", SIMS_HIGH, SIMS_HIGH, games_per_config))
+    configs.append(_config("uct_budget", "A", SIMS_HIGH, SIMS_STANDARD, games_per_config))
 
     # H4: fixed UCT pairing at 500 sims across wall sets A->D (B vs D carry the headline delta).
     for wall_set in WALL_SETS:

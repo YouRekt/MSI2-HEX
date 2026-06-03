@@ -66,13 +66,19 @@ def test_matrix_contains_h2_rave_vs_uct_at_500():
         assert c.sims_a == SIMS_STANDARD and c.sims_b == SIMS_STANDARD
 
 
-def test_matrix_contains_h3_uct_self_at_500_and_2000():
+def test_matrix_h3_isolates_budget_with_fixed_opponent():
+    # H3 must vary ONLY player A's sim budget while the opponent stays at 500 sims.
+    # A symmetric self-play (e.g. 2000 vs 2000) has win_rate_A ~= 0.5 by construction,
+    # so it can never show a budget effect -- the treatment arm must be 2000 vs 500.
     h3 = [c for c in build_matrix() if c.pairing_id == "uct_budget"]
     budgets = {(c.sims_a, c.sims_b) for c in h3}
-    assert (SIMS_STANDARD, SIMS_STANDARD) in budgets
-    assert (SIMS_HIGH, SIMS_HIGH) in budgets
+    assert (SIMS_STANDARD, SIMS_STANDARD) in budgets  # baseline: 500 vs 500
+    assert (SIMS_HIGH, SIMS_STANDARD) in budgets       # treatment: 2000 vs 500
+    # plot_h3 selects the two arms by sims_a, so sims_a must be unique per config.
+    assert len({c.sims_a for c in h3}) == len(h3)
     for c in h3:
         assert c.player_a_key == "uct" and c.player_b_key == "uct"
+        assert c.sims_b == SIMS_STANDARD  # opponent budget held fixed across arms
 
 
 def test_matrix_contains_h4_fixed_uct_pairing_across_walls_b_and_d():
