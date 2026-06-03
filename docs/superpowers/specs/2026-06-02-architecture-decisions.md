@@ -170,3 +170,13 @@ and override any looser wording in the individual docs.
   advantage"). Seating (who is color 1) is the sweep's choice; the per-player RNG streams still
   differ by seat via `SeedSequence(game_seed).spawn(2)`. (Fixes a self-contradiction in the
   original harness design, which both required identical layouts and fed `swap` into the seed.)
+- **R9 — H4 measures wall effect via game length + draws, not a mirror-match win-rate (PM, 2026-06-03).**
+  The spec's H4 ("walls 5→15 change *skuteczność* by ≥10% AND shorten games by ≥10%") was
+  operationalized as a UCT-vs-UCT mirror match, whose win-rate is ~0.5 at every wall count by
+  construction and so can never show a wall effect. "Skuteczność" in the spec (§4.4) is broader
+  than win-% (it also lists move time, #sims, game length, result stability). Resolution: H4's
+  PASS/FAIL verdict is the spec's concrete, measurable clause — **average game length shortens
+  by ≥10% from wall set B(5) to D(15)** — and the algorithms' *effectiveness* change is reported
+  descriptively via **draw-rate** (a real behavioural effect of walls). The "who wins as walls
+  change" question is covered by H1, which varies walls against a *different* opponent. See
+  `analysis/plots.py::plot_h4`.
