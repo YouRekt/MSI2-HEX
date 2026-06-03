@@ -8,7 +8,14 @@ import uuid
 
 from hexmcts.analysis.aggregate import aggregate_configs
 from hexmcts.analysis.load import load_results
-from hexmcts.analysis.plots import plot_h1, plot_h2, plot_h3, plot_h4, write_summary
+from hexmcts.analysis.plots import (
+    plot_h1,
+    plot_h2,
+    plot_h3,
+    plot_h4,
+    plot_h5_uct_heur,
+    write_summary,
+)
 
 from .configs import build_matrix
 from .sweep import run_sweep
@@ -55,7 +62,7 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     df = load_results(args.infile)
     agg = aggregate_configs(df)
     results = []
-    for fn in (plot_h1, plot_h2, plot_h3, plot_h4):
+    for fn in (plot_h1, plot_h2, plot_h3, plot_h4, plot_h5_uct_heur):
         try:
             _, res = fn(agg, args.plots)
             results.append(res)

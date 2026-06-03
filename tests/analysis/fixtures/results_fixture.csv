@@ -23,3 +23,7 @@ fix,sha,2,uct_walls,D,15,9,0,0,21,uct,uct,500,500,uct,2,uct,0,0,30,1.0,1.0,0.05,
 fix,sha,2,uct_walls,D,15,9,0,1,22,uct,uct,500,500,uct,2,uct,1,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
 fix,sha,2,uct_walls,D,15,9,1,0,23,uct,uct,500,500,uct,2,uct,0,0,30,1.0,1.0,0.05,0.05,10000,10000,2.0
 fix,sha,2,uct_walls,D,15,9,1,1,24,uct,uct,500,500,uct,0,draw,0.5,1,30,1.0,1.0,0.05,0.05,10000,10000,2.0
+fix,sha,2,uct_heur_vs_uct,A,0,9,0,0,25,uct_heur,uct,500,500,uct_heur,1,uct_heur,1,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,uct_heur_vs_uct,A,0,9,0,1,26,uct_heur,uct,500,500,uct,2,uct_heur,1,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,uct_heur_vs_uct,A,0,9,1,0,27,uct_heur,uct,500,500,uct_heur,2,uct,0,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0
+fix,sha,2,uct_heur_vs_uct,A,0,9,1,1,28,uct_heur,uct,500,500,uct,2,uct_heur,1,0,40,1.5,1.5,0.07,0.07,10000,10000,3.0

@@ -164,6 +164,30 @@ def plot_h4(agg: pd.DataFrame, outdir: str | os.PathLike[str]) -> tuple[str, Hyp
     )
 
 
+def plot_h5_uct_heur(
+    agg: pd.DataFrame, outdir: str | os.PathLike[str]
+) -> tuple[str, HypothesisResult]:
+    # Spec 4.1 completeness (not a numbered hypothesis): does replacing random playouts with
+    # heuristic playouts beat vanilla UCT at equal budget? Reported as win_rate_A vs a 0.55 ref.
+    row = _one(agg, pairing_id="uct_heur_vs_uct", sims_a=500, sims_b=500)
+    stat = float(row["win_rate_A"])
+    threshold = 0.55
+    passed = stat >= threshold
+    fig, ax = plt.subplots()
+    ax.bar(["UCT+heur-sim vs UCT"], [stat], yerr=[float(row["a_score_std"])],
+           color="purple", capsize=6)
+    ax.axhline(threshold, color="red", linestyle="--", label=f"{threshold:.0%} ref")
+    ax.set_ylim(0, 1)
+    ax.set_ylabel("UCT+heuristic-sim win rate (500 sims)")
+    ax.set_title("Heuristic playouts vs vanilla UCT @ 500 sims")
+    ax.legend()
+    path = _save(fig, outdir, "h5_uct_heur_vs_uct.png")
+    return path, HypothesisResult(
+        "H5", stat, threshold, passed,
+        f"UCT+heuristic-sim win_rate vs UCT = {stat:.3f} (ref >= {threshold})",
+    )
+
+
 def write_summary(
     results: list[HypothesisResult], outdir: str | os.PathLike[str]
 ) -> str:

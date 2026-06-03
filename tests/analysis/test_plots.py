@@ -55,6 +55,14 @@ def test_h4_judged_on_game_length_not_mirror_winrate(tmp_path):
     assert Path(png).exists()
 
 
+def test_h5_uct_heur_writes_png_and_result(tmp_path):
+    from hexmcts.analysis.plots import plot_h5_uct_heur
+    png, res = plot_h5_uct_heur(_agg(), tmp_path)
+    assert isinstance(res, HypothesisResult)
+    assert abs(res.statistic - 0.75) < 1e-9   # win_rate_A of uct_heur vs uct in the fixture
+    assert Path(png).exists() and Path(png).stat().st_size > 0
+
+
 def test_write_summary_writes_csv_with_all_hypotheses(tmp_path):
     agg = _agg()
     results = [
