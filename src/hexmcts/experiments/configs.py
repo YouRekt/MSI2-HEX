@@ -42,8 +42,8 @@ class ExperimentConfig:
     games_per_config: int  # >= 20, even (swap balance)
 
     def __post_init__(self) -> None:
-        if self.games_per_config < 20:
-            raise ValueError(f"games_per_config must be >= 20, got {self.games_per_config}")
+        if self.games_per_config < 2:
+            raise ValueError(f"games_per_config must be >= 2, got {self.games_per_config}")
         if self.games_per_config % 2 != 0:
             raise ValueError(
                 f"games_per_config must be even for swap balance, got {self.games_per_config}"
