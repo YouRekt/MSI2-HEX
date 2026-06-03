@@ -1,4 +1,6 @@
-from hexmcts.engine import to_index
+from unittest.mock import patch
+
+from hexmcts.engine import GameState, to_index
 from hexmcts.ui.controller import (
     AIResultEvent,
     ClickEvent,
@@ -43,6 +45,22 @@ def test_menu_start_transitions_to_play():
     assert c.state.current_player == 1
     assert c.n_moves == 0
     assert c.elapsed_s == 0.0  # timer not started until first move
+
+
+def test_controller_transitions_to_result_on_draw():
+    # With walls a full board can end with no winner (R8). Drive _apply to a terminal
+    # draw and assert the controller still reaches RESULT (no win-only assumption).
+    c = _start_human_p1(ScriptedPlayer([]))
+    move = to_index(4, 4, 9)
+    drawn = c.state.apply(move)  # real next state; force it to look like a full-board draw
+    with (
+        patch.object(GameState, "apply", return_value=drawn),
+        patch.object(GameState, "is_terminal", return_value=True),
+        patch.object(GameState, "winner", return_value=None),
+    ):
+        c.handle_click(ClickEvent(c.layout.cell_to_pixel(move)), now=5.0)
+        assert c.screen == Screen.RESULT
+        assert c.state.winner() is None  # draw, not a player win
 
 
 def test_legal_human_click_applies_move():

@@ -34,6 +34,40 @@ def _play_one_human_move(c):
     c.handle_click(ClickEvent(c.layout.cell_to_pixel(move)), now=1.0)
 
 
+class RaisingPlayer:
+    name = "Raiser"
+
+    def choose_move(self, state, rng):
+        raise RuntimeError("boom")
+
+    def reset(self):
+        pass
+
+
+def test_worker_exception_does_not_deadlock_and_sets_ai_error():
+    # A player that raises must NOT freeze the loop: the worker posts an error event,
+    # and the controller records ai_error and clears pending so the loop stays responsive.
+    player = RaisingPlayer()
+    c = GameController()
+    c.start_game(MenuForm("t", seed=1, wall_config="A", human_player=1, player=player))
+    _play_one_human_move(c)
+    assert c.is_ai_turn()
+
+    out: queue.Queue = queue.Queue()
+    token = c.request_ai_move()
+    worker = AIWorker(player=player, state=c.state.clone(), rng=c.rng, token=token, out=out)
+    worker.run_async()
+    evt = out.get(timeout=2.0)          # an event IS posted (no deadlock)
+    worker.join()
+    assert evt.error is not None
+    assert evt.token == token
+
+    c.handle_ai_result(evt, now=2.0)
+    assert c.ai_error is not None        # error recorded
+    assert c.ai_pending is False         # not stuck pending
+    assert c.n_moves == 1                # nothing spuriously applied
+
+
 def test_worker_posts_result_with_token():
     player = SlowPlayer(to_index(0, 8, 9))
     c = GameController()

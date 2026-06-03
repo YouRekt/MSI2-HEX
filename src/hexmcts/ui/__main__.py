@@ -107,8 +107,9 @@ def run_interactive() -> int:
                 if controller.screen == Screen.PLAY and controller.is_human_turn():
                     controller.handle_click(ClickEvent(event.pos), now=now)
 
-        # Launch the AI search on a worker thread (one at a time).
-        if controller.is_ai_turn() and not controller.ai_pending:
+        # Launch the AI search on a worker thread (one at a time). Stop if a prior
+        # search failed (ai_error set) so we don't relaunch a failing player every frame.
+        if controller.is_ai_turn() and not controller.ai_pending and controller.ai_error is None:
             token = controller.request_ai_move()
             worker = AIWorker(
                 player=controller.form.player,

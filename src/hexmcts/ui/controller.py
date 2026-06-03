@@ -45,6 +45,7 @@ class ClickEvent:
 class AIResultEvent:
     move: Move
     token: int                # matches the token from request_ai_move()
+    error: str | None = None  # set if the worker's choose_move raised (move is unused then)
 
 
 class GameController:
@@ -63,6 +64,7 @@ class GameController:
         self._ai_pending: bool = False
         self._tokens = itertools.count(1)
         self._cur_token: int = 0
+        self.ai_error: str | None = None   # set if a worker's choose_move raised
 
     # --- Menu -> Play ---
     def start_game(self, form: MenuForm) -> None:
@@ -78,6 +80,7 @@ class GameController:
         self._t_start = None
         self._ai_pending = False
         self._cur_token = 0
+        self.ai_error = None
         self.screen = Screen.PLAY
 
     def is_human_turn(self) -> bool:
@@ -134,10 +137,14 @@ class GameController:
         # Apply exactly once: ignore stale tokens and results when not pending.
         if not self._ai_pending or event.token != self._cur_token:
             return
-        if not self.is_ai_turn():
-            self._ai_pending = False
-            return
         self._ai_pending = False
+        if event.error is not None:
+            # The worker's choose_move raised. Record it and stop driving the AI so the
+            # event loop stays responsive instead of relaunching the failing search forever.
+            self.ai_error = event.error
+            return
+        if not self.is_ai_turn():
+            return
         self._apply(event.move, now)
 
     # --- Result -> Menu ---
@@ -170,8 +177,13 @@ class AIWorker:
         self._thread: threading.Thread | None = None
 
     def _work(self) -> None:
-        move = self._player.choose_move(self._state, self._rng)
-        self._out.put(AIResultEvent(move=move, token=self._token))
+        # Always post exactly one event, even on failure, so the main loop never deadlocks
+        # waiting on a result that never arrives.
+        try:
+            move = self._player.choose_move(self._state, self._rng)
+            self._out.put(AIResultEvent(move=move, token=self._token))
+        except Exception as exc:  # noqa: BLE001 - surface any player failure to the UI thread
+            self._out.put(AIResultEvent(move=-1, token=self._token, error=repr(exc)))
 
     def run_async(self) -> None:
         self._thread = threading.Thread(target=self._work, daemon=True)
