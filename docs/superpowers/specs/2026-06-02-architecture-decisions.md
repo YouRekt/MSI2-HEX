@@ -156,12 +156,13 @@ and override any looser wording in the individual docs.
   Walls remove edges, so the classic Hex no-draw theorem does NOT hold: a full board can end
   with neither player connected (empirically ~12% of full random fills at 10 walls). The
   engine models this — a full board is terminal, `winner()` is None, `is_draw()` is true.
-  **Open decision for the PM:** how a draw scores. This was not anticipated in the spec
-  (which only stated "no draws" for *classic* Hex) and it touches:
-  (a) MCTS backprop reward (R2 is win=+1/loss=0 — a draw needs a value, default **0.5**);
-  (b) the win-% hypotheses H1–H4 (default: count a draw as **half a win** for each side, and
-  additionally report a draw-rate column). Defaults are applied unless the PM chooses
-  otherwise; draws are rare at low wall counts and most common at config D (15 walls).
+  **PM decision (confirmed 2026-06-03): a draw scores as HALF A WIN (0.5) for each side.**
+  This was not anticipated in the spec (which only stated "no draws" for *classic* Hex):
+  (a) MCTS backprop reward — win=+1, loss=0, **draw=0.5** (extends R2);
+  (b) win-% hypotheses H1–H4 — a draw counts as **0.5 win** for each player, and a separate
+  **draw-rate** column is reported alongside. Draws are rare at low wall counts and most
+  common at config D (15 walls). The engine stays scoring-agnostic (it only reports
+  `is_draw()`); the 0.5 convention lives in the MCTS reward and the harness aggregation.
 - **R7 — Color-swap shares one seed.** `game_seed` is derived from `run_seed` + config +
   `game_index` **only** — **not** `swap`. The two color-swapped games of a logical
   `(config, game_index)` therefore face the **identical wall layout**, which is what isolates
