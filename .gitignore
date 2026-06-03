@@ -1,5 +1,5 @@
 # Project brief / large binaries
-docs/*
+docs/**
 
 # Python
 __pycache__/
@@ -10,7 +10,6 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-.claude/
 
 # Experiment outputs (regenerated; not source)
 results/
@@ -22,3 +21,4 @@ results/
 .DS_Store
 Thumbs.db
 CLAUDE.md
+.claude/
