@@ -10,7 +10,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "results_fixture.csv"
 
 def test_load_returns_all_rows_with_expected_columns():
     df = load_results(FIXTURE)
-    assert len(df) == 24
+    assert len(df) == 28
     for col in CSV_COLUMNS:
         assert col in df.columns
 
