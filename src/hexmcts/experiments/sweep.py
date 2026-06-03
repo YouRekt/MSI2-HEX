@@ -53,7 +53,11 @@ def resolve_swap(
         return SwapResolution(p1_key=p1_key, winner_key="draw", a_score=0.5, is_draw=1)
 
     winner_key = color1_key if winner_player == 1 else color2_key
-    a_score = 1.0 if winner_key == config.player_a_key else 0.0
+    # A's score is decided by which COLOR A played, not by key: in a self-pairing
+    # (player_a_key == player_b_key) the keys are identical, so a key comparison would
+    # always score A a win. A is color 1 when swap==0, color 2 when swap==1.
+    a_color = 1 if swap == 0 else 2
+    a_score = 1.0 if winner_player == a_color else 0.0
     return SwapResolution(p1_key=p1_key, winner_key=winner_key, a_score=a_score, is_draw=0)
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 #     winner_player now uses 0 as a draw sentinel; winner_key "draw" on draw.
 SCHEMA_VERSION = 2
 
-# Exact column order (28 columns). The schema test pins this verbatim.
+# Exact column order (27 columns). The schema test pins this verbatim.
 CSV_COLUMNS: list[str] = [
     "run_id",
     "git_sha",
